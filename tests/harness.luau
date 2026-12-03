@@ -9,6 +9,8 @@
 
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
+local process = require("@lune/process")
+local serde = require("@lune/serde")
 local task = require("@lune/task")
 
 local Harness = {}
@@ -376,6 +378,9 @@ function Instance:SetAttribute(key, value)
 end
 function Instance:GetAttribute(key)
 	return rawget(self, "_attrs")[key]
+end
+function Instance:GetAttributes()
+	return table.clone(rawget(self, "_attrs"))
 end
 function Instance:Destroy()
 	self.Parent = nil
@@ -973,8 +978,18 @@ function Harness.new(options)
 			end,
 		},
 		HttpService = {
-			GenerateGUID = function()
-				return tostring(math.random(1, 1e9))
+			-- Same shape as Roblox's: 36 hex characters and dashes, in braces unless false is passed.
+			GenerateGUID = function(_, wrap)
+				local guid = ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"):gsub("[xy]", function(c)
+					return ("%X"):format(if c == "x" then math.random(0, 15) else math.random(8, 11))
+				end)
+				return if wrap == false then guid else "{" .. guid .. "}"
+			end,
+			JSONEncode = function(_, value)
+				return serde.encode("json", value)
+			end,
+			JSONDecode = function(_, text)
+				return serde.decode("json", text)
 			end,
 		},
 		DataStoreService = options.DataStoreService or {
@@ -1209,9 +1224,27 @@ end
 
 -- ===== Tiny test runner =====
 local results = { passed = 0, failed = 0, failures = {} }
+local cleanups: { () -> () }? = nil
+
+-- Inside a test: runs `fn` when the test ends, whether it passed or failed,
+-- so a failed check can't leave a fake fault switched on for later tests.
+function Harness.cleanup(fn: () -> ())
+	assert(cleanups, "H.cleanup only works inside a test")
+	table.insert(cleanups, fn)
+end
 
 function Harness.test(name: string, fn: () -> ())
+	local outer = cleanups
+	cleanups = {}
 	local ok, err = pcall(fn)
+	local mine = cleanups :: { () -> () }
+	cleanups = outer
+	for i = #mine, 1, -1 do
+		local cleaned, cleanupErr = pcall(mine[i])
+		if not cleaned and ok then
+			ok, err = false, "cleanup failed: " .. tostring(cleanupErr)
+		end
+	end
 	if ok then
 		results.passed += 1
 		print("  ✓ " .. name)
@@ -1220,6 +1253,25 @@ function Harness.test(name: string, fn: () -> ())
 		table.insert(results.failures, name .. ": " .. tostring(err))
 		print("  ✗ " .. name .. "\n      " .. tostring(err))
 	end
+end
+
+-- Runs one spec file. If a step outside its tests fails, the rest of that
+-- file is skipped and counted as one failure, and the other files still run.
+-- (Without this, the simulated servers' background loops would keep the
+-- process alive and the run would hang instead of reporting the error.)
+function Harness.runSpec(name: string, spec: (any) -> ())
+	local ok, err = xpcall(spec, debug.traceback, Harness)
+	if not ok then
+		results.failed += 1
+		table.insert(results.failures, name .. " stopped early: " .. tostring(err))
+		print(("  ✗ %s stopped early: a step outside its tests failed\n      %s"):format(name, tostring(err)))
+	end
+end
+
+-- Prints the totals and ends the process, even with background loops running.
+function Harness.finish()
+	print(("\n%d passed, %d failed"):format(results.passed, results.failed))
+	process.exit(if results.failed == 0 then 0 else 1)
 end
 
 function Harness.section(name: string)

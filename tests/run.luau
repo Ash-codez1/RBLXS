@@ -3,7 +3,6 @@
 	Executes the real src/ modules against the fake Roblox environment in harness.luau.
 ]]
 
-local process = require("@lune/process")
 local task = require("@lune/task")
 local H = require("./harness")
 local test, eq, ok, near, section = H.test, H.eq, H.ok, H.near, H.section
@@ -53,6 +52,33 @@ test("IsSerializable rejects NaN, functions and mixed keys", function()
 	ok(not TableUtil.IsSerializable({ a = 0 / 0 }))
 	ok(not TableUtil.IsSerializable({ a = function() end }))
 	ok(not TableUtil.IsSerializable({ [1] = "a", b = "c" }))
+end)
+
+test("Checkpoint / Rollback undo every change, back into the same tables", function()
+	local list = { 1, 2 }
+	local deep = { x = "y" }
+	local root = { a = 1, list = list, nested = { deep = deep } }
+	root.self = root -- cycles are fine
+	local nested = root.nested
+	local checkpoint = TableUtil.Checkpoint(root)
+	root.a = 99
+	root.b = "new"
+	table.insert(list, 3)
+	list[1] = 100
+	deep.x = nil
+	deep.z = true
+	nested.added = { 5 }
+	root.list = {}
+	root.nested = nil
+	TableUtil.Rollback(checkpoint)
+	eq(root.a, 1)
+	eq(root.b, nil)
+	ok(root.list == list and root.nested == nested and nested.deep == deep and root.self == root, "the same table objects are back")
+	eq(#list, 2)
+	eq(list[1], 1)
+	eq(deep.x, "y")
+	eq(deep.z, nil)
+	eq(nested.added, nil)
 end)
 
 -- ======================================================================
@@ -120,6 +146,13 @@ test("Money and signed formatting", function()
 	eq(Format.Commas(1234567), "1,234,567")
 	eq(Format.Signed(3), "+3")
 	eq(Format.Signed(-1.25), "-1.3")
+end)
+test("Personalise inserts the name as plain text", function()
+	eq(Format.Personalise("{name} grew up. Well done, {name}!", "Sam"), "Sam grew up. Well done, Sam!")
+	eq(Format.Personalise("Hi {name}", "100%"), "Hi 100%", "a % in a name is just a character")
+	eq(Format.Personalise("Hi {name}", "%1 %0 %%"), "Hi %1 %0 %%")
+	eq(Format.Personalise("Hi {name}!", "{name}"), "Hi {name}!", "replaced once, not again")
+	eq(Format.Personalise("No placeholder", "Sam"), "No placeholder")
 end)
 test("Trait gain multipliers stack and clamp", function()
 	local m = Traits.GainMultipliers({ Studious = 2, Shy = 1 })
@@ -218,6 +251,124 @@ test("Write with release clears the lock", function()
 	local rec = SessionLock.Write({ Data = {}, Lock = { JobId = "A", Time = 1 } }, "A", { Coins = 1 }, 2, true)
 	eq(rec.Lock, nil)
 	eq(rec.Data.Coins, 1)
+end)
+
+test("Every load is its own session, even on the same server", function()
+	local rec = SessionLock.Acquire(nil, "A", 1000, 1800, "A/1")
+	eq(rec.Lock.Session, "A/1")
+	ok(SessionLock.Owns(rec, "A/1"))
+	local blocked, result = SessionLock.Acquire(rec, "A", 1001, 1800, "A/2")
+	eq(blocked, nil, "the next session on the same server waits for the first one's final save")
+	eq(result, "Locked")
+	eq((SessionLock.Write(rec, "A", { Coins = 1 }, 1002, false, "A/2")), nil, "and can't write")
+	eq((SessionLock.Release({ Data = {}, Lock = { JobId = "B", Session = "B/1", Time = 1 } }, "A/1")), nil, "only the owner can give a lock back")
+	local released = SessionLock.Release(rec, "A/1")
+	eq(released.Lock, nil)
+	eq(select(2, SessionLock.Acquire(released, "A", 1003, 1800, "A/2")), "Acquired")
+end)
+test("Newer saves are never locked; unreadable ones are kept aside", function()
+	local rec, result = SessionLock.Acquire({ Data = { Version = 99 } }, "A", 1, 1800, "A/1", 3)
+	eq(rec, nil, "nothing written")
+	eq(result, "TooNew")
+	local fixed, res2, info = SessionLock.Acquire("not a record", "A", 1, 1800, "A/1", 3)
+	eq(res2, "Acquired")
+	ok(info.Corrupt)
+	eq(fixed.Corrupt.Value, "not a record", "a copy is kept")
+	eq(fixed.Data, nil, "and the player starts fresh")
+	local written = SessionLock.Write(fixed, "A", { Coins = 5 }, 2, true, "A/1")
+	eq(written.Corrupt.Value, "not a record", "the copy survives later saves")
+end)
+
+-- ======================================================================
+section("RequestGuard / TravelCheck / TradeLedger")
+local RequestGuard = unit.require("ServerScriptService.Server.Lib.RequestGuard")
+local TravelCheck = unit.require("ServerScriptService.Server.Lib.TravelCheck")
+local TradeLedger = unit.require("ServerScriptService.Server.Lib.TradeLedger")
+local V3 = H.Datatypes.Vector3
+test("RequestGuard: every no doubles the wait (up to a limit); a yes wipes the slate", function()
+	local now = 0
+	local guard = RequestGuard.new(function()
+		return now
+	end)
+	local a, b, c = { UserId = 1 }, { UserId = 2 }, { UserId = 3 }
+	ok((guard:Check(a, b)), "the first request is fine")
+	guard:Declined(a, b)
+	local allowed, why, left = guard:Check(a, b)
+	eq(allowed, false)
+	eq(why, "TooSoon")
+	eq(left, RequestGuard.Base)
+	ok((guard:Check(a, c)), "asking someone else is fine")
+	ok((guard:Check(b, a)), "and so is the other direction")
+	now += RequestGuard.Base
+	ok((guard:Check(a, b)), "allowed again once the wait is over")
+	guard:Declined(a, b)
+	eq(select(3, guard:Check(a, b)), RequestGuard.Base * 2, "twice as long after a second no")
+	for _ = 1, 10 do
+		guard:Declined(a, b)
+	end
+	eq(select(3, guard:Check(a, b)), RequestGuard.Max, "never longer than Max")
+	guard:Accepted(a, b)
+	ok((guard:Check(a, b)), "a yes resets it")
+	guard:Declined(a, b)
+	eq(select(3, guard:Check(a, b)), RequestGuard.Base, "back to the first wait")
+	now += RequestGuard.Base + RequestGuard.Max + 1
+	guard:Prune()
+	eq(next(guard.Blocks), nil, "old entries are forgotten")
+end)
+test("TravelCheck: walking is fine, teleporting isn't, respawning starts afresh", function()
+	local now = 0
+	local travel = TravelCheck.new(function()
+		return now
+	end)
+	local p = {}
+	ok(travel:Allow(p, V3.new(0, 0, 0)), "the first spot is always fine")
+	ok(travel:Allow(p, V3.new(TravelCheck.Grace - 1, 0, 0)), "right next to it")
+	eq(travel:Allow(p, V3.new(1000, 0, 0)), false, "1000 studs away straight away")
+	now += 10 -- 10 s of walking at 16 studs/s covers 160 studs
+	ok(travel:Allow(p, V3.new(TravelCheck.Grace - 1 + 160, 0, 0)), "a walk")
+	eq(travel:Allow(p, V3.new(5000, 0, 0)), false)
+	eq(travel:Allow(p, V3.new(5000, 0, 0)), false, "refused tries don't move the last checked spot")
+	travel:Reset(p)
+	ok(travel:Allow(p, V3.new(5000, 0, 0)), "after respawning")
+end)
+test("TradeLedger: the first decision wins and is never changed", function()
+	local record, decision = TradeLedger.Transform(nil, "Committed", 100)
+	eq(decision, "Committed")
+	eq(record.State, "Committed")
+	eq(record.Time, 100)
+	local fields = 0
+	for _ in pairs(record) do
+		fields += 1
+	end
+	eq(fields, 2, "nothing about the players is stored")
+	local again, later = TradeLedger.Transform(record, "Cancelled", 200)
+	eq(again, nil, "nothing is written over a decision")
+	eq(later, "Committed")
+	local cancelled = TradeLedger.Transform(nil, "Cancelled", 5)
+	eq(select(2, TradeLedger.Transform(cancelled, "Committed", 6)), "Cancelled", "a late commit after a cancel stays cancelled")
+	eq(select(2, TradeLedger.Transform({ State = "Odd" }, "Cancelled", 7)), "Cancelled", "junk is replaced")
+end)
+test("TradeLedger.Decide retries, and gives no answer if the DataStore never replies", function()
+	local ledger = MockDataStore.new()
+	ledger.RerunTransforms = true
+	local calls = 0
+	ledger.Fail = function(method)
+		if method == "UpdateAsync" then
+			calls += 1
+			return if calls < 3 then "503: Service unavailable" else nil
+		end
+		return nil
+	end
+	eq(TradeLedger.Decide(ledger, "t1", "Committed", { Attempts = 4, RetryDelay = 0.01 }), "Committed")
+	eq(calls, 3, "two failures, then it worked")
+	ledger.Fail = function()
+		return "503: Service unavailable"
+	end
+	eq(TradeLedger.Decide(ledger, "t2", "Committed", { Attempts = 2, RetryDelay = 0.01 }), nil)
+	ledger.Fail = nil
+	eq(ledger:GetAsync("Trade_t1").State, "Committed")
+	eq(ledger:GetAsync("Trade_t2"), nil)
+	eq(TradeLedger.Decide(ledger, "t1", "Cancelled"), "Committed", "asking again gives the same answer")
 end)
 
 -- ======================================================================
@@ -471,13 +622,9 @@ test("Falls back to MockDataStore when DataStores are unavailable (Studio)", fun
 	studio.close()
 end)
 
-require("./life_spec")(H)
-require("./multiplayer_spec")(H)
-require("./shop_spec")(H)
-require("./world_spec")(H)
-require("./extras_spec")(H)
-require("./client_spec")(H)
+for _, name in ipairs({ "life_spec", "multiplayer_spec", "shop_spec", "world_spec", "extras_spec", "save_spec", "security_spec", "client_spec" }) do
+	H.runSpec(name, require("./" .. name))
+end
 
 -- ======================================================================
-print(("\n%d passed, %d failed"):format(H.results.passed, H.results.failed))
-process.exit(if H.results.failed == 0 then 0 else 1)
+H.finish()

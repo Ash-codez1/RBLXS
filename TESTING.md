@@ -89,6 +89,25 @@ You need a **Windows or Mac computer** with **Roblox Studio** (free). Studio doe
    - **2× Coins:** the next stage reveal shows "(2× Coins)".
 4. Press Stop, then Play again. Roblox reports that you don't really own a pass you test-bought, so it's removed when you rejoin. That's the same check that stops anyone faking a pass.
 
+### Test saving and security (Phase 10)
+
+Turn saving on first (see "Make progress save between tests"). Then:
+
+1. **Everything comes back:** play a few decisions, buy and equip an item, change a setting and claim the daily reward. Press **Stop**, then **Play**: you should be on the same decision with the same age, stats, money, Coins, items and settings. Finished lives are in Life History.
+2. **A trade is saved on both sides:** trade between two players (see "Test the extras"). Just before the swap, the trade window may briefly show "💾 Saving the trade on both accounts…"; nothing can be changed while it does.
+3. **Requests:** in Player2's window, open **Settings**, and under **Who can send me requests** set **Trade requests and circle invites** to **Nobody**. When Player1 invites Player2 or asks to trade, Player1 is told "They aren't accepting circle invites right now." (or "…trade requests…"). Set it back to **Everyone**, and have Player2 decline an invite. If Player1 invites again straight away, they're told "They said no a moment ago…".
+4. **Privacy in a circle:** put both players in a Life Circle, then set Player2's **My life stats** to **Nobody**. In Player1's **Play With Friends** list, Player2's row says "Keeps their life private". If Player2's life is an adult with a home of their own, within a few seconds their house on Oak Street changes back to the family home (the cosmetics they've equipped stay).
+
+**Only the live game can show:** a player moving between two real servers (the session lock makes the new server wait for the old one's final save), Roblox's real DataStore errors and limits, and purchases with real Robux. The automated tests simulate all of these (see "Automated tests" below), but they haven't been seen in a live server yet.
+
+**A data deletion request** ("Right to be forgotten") from Roblox: open the published place with API access on, and run this in the Command Bar (View → Command Bar), using the user id from the request:
+
+```lua
+require(game.ServerScriptService.Server.Lib.DataErasure).Erase(123456789)
+```
+
+Output then shows how many entries were removed.
+
 ### Test phones, tablets and consoles
 
 **Test** tab → **Device** (the device emulator). Pick e.g. *iPhone 14* or *iPad*, and rotate it with the rotate button. The layout adapts to portrait, landscape and tablet. On PC you can also plug in a gamepad: D-pad/stick to move, **A** to press, **B** to go back or cancel.
@@ -161,6 +180,12 @@ Then run the tests:
 
 ```bash
 lune run tests/run.luau
+```
+
+The whole suite takes about 6 minutes and ends with a line like `273 passed, 0 failed`. Each failure is marked ✗ with the reason under it. To run only some parts, name their files in `tests/`:
+
+```bash
+lune run tests/only.luau save_spec security_spec
 ```
 
 Prediction-accuracy report for the Life Reveal:

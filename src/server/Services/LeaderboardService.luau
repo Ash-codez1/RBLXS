@@ -3,12 +3,17 @@
 	🏆 Global and friends leaderboards (Shared/Data/Leaderboards), the Hall of
 	Fame board in Lifeville Plaza, and the player list (leaderstats).
 
-	Global boards use one OrderedDataStore per board ("CYL_LB_<board>"):
+	Global boards use one OrderedDataStore per board (Leaderboards.StorePrefix .. board):
 	  • scores come from saved profiles on the server, never from clients;
 	  • written when they change (every SubmitSeconds) and when you leave,
 	    only while the DataStore request budget allows;
-	  • players who set Privacy → My life stats to "Nobody" are removed
-	    from global boards and the player list.
+	  • the top list is read at most once per CacheSeconds per board, however
+	    often players open it (opening it never writes anything); your own
+	    row is filled in from your live data, so it's always up to date,
+	    while other players' rows update every few minutes;
+	  • leaderboards show your totals to everyone unless you set Privacy →
+	    My life stats to "Nobody" (the Settings screen says so), which
+	    removes you from global boards and the player list.
 	Friends boards: your Roblox friends (Players:GetFriendsAsync), with live
 	scores for friends in this server and cached lookups for the rest.
 	In Studio without API access an in-memory store is used (nothing saved).
@@ -56,7 +61,7 @@ local function store(boardId: string)
 	local s = nil
 	if not usingMock() then
 		local ok, result = pcall(function()
-			return DataStoreService:GetOrderedDataStore("CYL_LB_" .. boardId)
+			return DataStoreService:GetOrderedDataStore(Leaderboards.StorePrefix .. boardId)
 		end)
 		if ok then
 			s = result
@@ -102,6 +107,7 @@ function LeaderboardService.Submit(player: Player)
 			if mine[board.Id] ~= "removed" and budget(Enum.DataStoreRequestType.SetIncrementSortedAsync) then
 				if pcall(s.RemoveAsync, s, key) then
 					mine[board.Id] = "removed"
+					topCache[board.Id] = nil -- they shouldn't show up any more
 				end
 			end
 		else
@@ -116,7 +122,6 @@ function LeaderboardService.Submit(player: Player)
 			end
 		end
 	end
-	topCache = {} -- fresh scores show on the next look
 end
 
 local function resolveNames(ids: { number })
@@ -239,6 +244,40 @@ function LeaderboardService.Friends(player: Player, boardId: string)
 	return entries
 end
 
+-- The cached top list as `player` sees it: their own row comes from their
+-- live data (others' rows are as of their last submit). Reads only; the
+-- cached rows are copied, never changed.
+function LeaderboardService.GlobalFor(player: Player, boardId: string)
+	local board = Leaderboards.ById[boardId]
+	local list = {}
+	for _, entry in ipairs(LeaderboardService.Top(boardId)) do
+		if entry.UserId ~= player.UserId then
+			table.insert(list, table.clone(entry))
+		end
+	end
+	local data = DataService.Get(player)
+	if data and not hidden(data) then
+		local value = math.floor(board.Value(data))
+		local lowest = list[#list]
+		if value > 0 and (#list < LeaderboardService.TopSize or (lowest and value > lowest.Value)) then
+			table.insert(list, { UserId = player.UserId, Name = player.DisplayName or player.Name, Value = value })
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.Value == b.Value then
+			return a.UserId < b.UserId
+		end
+		return a.Value > b.Value
+	end)
+	while #list > LeaderboardService.TopSize do
+		table.remove(list)
+	end
+	for rank, entry in ipairs(list) do
+		entry.Rank = rank
+	end
+	return list
+end
+
 -- ===== Hall of Fame (Plaza) and the player list =====
 function LeaderboardService.UpdateHallOfFame()
 	local board = Leaderboards.ById[Leaderboards.HallOfFame]
@@ -307,15 +346,15 @@ function LeaderboardService.Start()
 		if not id or not which then
 			return false, "BadArgs"
 		end
-		LeaderboardService.Submit(player)
-		local entries = if which == "Global" then LeaderboardService.Top(id) else LeaderboardService.Friends(player, id)
+		local entries = if which == "Global" then LeaderboardService.GlobalFor(player, id) else LeaderboardService.Friends(player, id)
 		local you = nil
 		for _, entry in ipairs(entries) do
 			if entry.UserId == player.UserId then
 				you = entry
 			end
 		end
-		return true, { Board = id, Scope = which, Entries = entries, You = you, Offline = usingMock() }
+		local data = DataService.Get(player)
+		return true, { Board = id, Scope = which, Entries = entries, You = you, Hidden = data ~= nil and hidden(data) or nil, Offline = usingMock() }
 	end)
 	task.spawn(function()
 		while true do

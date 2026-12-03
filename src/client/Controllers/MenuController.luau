@@ -41,7 +41,7 @@ local slotMode = "Continue" -- "Continue" | "New"
 local busy = false
 
 local ERRORS = {
-	BadName = "Names must be 2–20 characters.",
+	BadName = "Names must be 2–20 characters, without < or >.",
 	NameFiltered = "That name isn't allowed. Please try another!",
 	SlotInUse = "That slot already has a life in it.",
 	RateLimited = "Slow down a moment, then try again.",

@@ -25,6 +25,7 @@ local Endings = require(Shared.Util.Endings)
 local Budget = require(Shared.Util.Budget)
 local People = require(Shared.Util.People)
 local StatMath = require(Shared.Util.StatMath)
+local Format = require(Shared.Util.Format)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 local LifeStages = require(Shared.Data.LifeStages)
 local Careers = require(Shared.Data.Careers)
@@ -323,7 +324,7 @@ function Reveal.Final(life, nextId: number)
 	return {
 		Id = nextId,
 		Name = life.Name,
-		Ending = { Id = ending.Id, Title = ending.Title, Icon = ending.Icon, Line = (ending.Line:gsub("{name}", life.Name)) },
+		Ending = { Id = ending.Id, Title = ending.Title, Icon = ending.Icon, Line = Format.Personalise(ending.Line, life.Name) },
 		Age = life.Age,
 		CompletedAt = os.time(),
 		NetWorth = math.floor(ctx.NetWorth),

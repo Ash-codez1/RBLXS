@@ -50,7 +50,7 @@ local function personalise(text: string?, life): string?
 	if not text then
 		return nil
 	end
-	return (text:gsub("{name}", life.Name))
+	return Format.Personalise(text, life.Name)
 end
 
 function Consequences.NetWorth(life): number

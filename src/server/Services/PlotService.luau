@@ -8,6 +8,9 @@
 
 	Plot models carry attributes OwnerUserId and OwnerName for the client.
 	PlotService.PlotOf(player) -> plot model?
+	A house is rebuilt at most once every MinRebuildSeconds, however it was
+	asked for: equipping and unequipping things quickly is merged into one
+	rebuild (every rebuild is sent to every player in the server).
 ]]
 
 local Players = game:GetService("Players")
@@ -20,9 +23,12 @@ local Homes = require(script.Parent.Parent.World.Homes)
 local PlotService = {}
 PlotService.Priority = 19
 PlotService.RefreshSeconds = 3
+PlotService.MinRebuildSeconds = 1
 
 local owners: { [Player]: Model } = {}
 local keys: { [Model]: string } = {}
+local builtAt: { [Model]: number } = {}
+local queued: { [Model]: boolean } = {}
 
 local function plots(): { Model }
 	local world = WorldService.Folder()
@@ -82,6 +88,27 @@ function PlotService.Refresh(player: Player)
 	Homes.Build(plot, spec)
 	registerSpots(plot)
 	keys[plot] = spec.Key
+	builtAt[plot] = os.clock()
+end
+
+-- Refresh now, or once MinRebuildSeconds have passed since the last rebuild.
+function PlotService.RequestRefresh(player: Player)
+	local plot = owners[player]
+	if not plot or queued[plot] then
+		return
+	end
+	local wait = PlotService.MinRebuildSeconds - (os.clock() - (builtAt[plot] or -math.huge))
+	if wait <= 0 then
+		PlotService.Refresh(player)
+		return
+	end
+	queued[plot] = true
+	task.delay(wait, function()
+		queued[plot] = nil
+		if owners[player] == plot then
+			PlotService.Refresh(player)
+		end
+	end)
 end
 
 function PlotService.Assign(player: Player): Model?
@@ -107,6 +134,7 @@ function PlotService.Release(player: Player)
 	end
 	owners[player] = nil
 	keys[plot] = nil
+	builtAt[plot] = nil
 	unregisterSpots(plot)
 	Homes.Clear(plot)
 	Homes.ResetSign(plot)
@@ -142,9 +170,7 @@ function PlotService.Start()
 		end
 	end
 	Players.PlayerRemoving:Connect(PlotService.Release)
-	ShopService.EquipmentChanged:Connect(function(player)
-		PlotService.Refresh(player)
-	end)
+	ShopService.EquipmentChanged:Connect(PlotService.RequestRefresh)
 	-- Lives change through many systems (choices, events, group decisions),
 	-- so houses are compared on a short timer; rebuilding only happens when
 	-- something visible changed.
@@ -153,7 +179,7 @@ function PlotService.Start()
 			task.wait(PlotService.RefreshSeconds)
 			for player in pairs(owners) do
 				if player.Parent then
-					local ok, err = pcall(PlotService.Refresh, player)
+					local ok, err = pcall(PlotService.RequestRefresh, player)
 					if not ok then
 						warn("[PlotService] " .. tostring(err))
 					end

@@ -19,18 +19,97 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 | 7 | **Shop & monetisation**: Coins, 81 cosmetics, previews, My Items, look shown in-game, Robux coin packs & passes | ✅ Done |
 | 8 | **Lifeville, the 3D town**: 9 districts that open as you grow, 55 things to do, 34 townspeople, your own home, day & night, Life Reveal flyovers | ✅ Done |
 | 9 | **Extras**: 50 achievements (7 secret) + Roblox badges, daily rewards & streaks, daily/weekly challenges, Memory Stars, rebirth, leaderboards, profiles, safe trading, tutorial, help, notifications inbox | ✅ Done |
-| 10–11 | Security hardening, testing, polish | ⏳ Next (core saving/security done in Phase 1) |
+| 10 | **Saving & security**: session-locked saves, safe loading and shutdown, all-or-nothing changes, crash-safe trades, safe purchases, anti-exploit checks, request limits, privacy, data deletion | ✅ Done |
+| 11 | Full testing, bug fixing, mobile & multiplayer play-tests, performance, animation polish | ⏳ Next |
 
-**213 automated tests pass** (`lune run tests/run.luau`). They include:
+**273 automated tests pass** (`lune run tests/run.luau`). They include:
 - a simulation of 400 random lives from age 5 to 85;
 - a full life played through the real UI;
 - UI click-throughs on desktop, phone portrait, phone landscape and gamepad;
 - two players in one server (Life Circles, group votes, city events);
 - the shop and Robux purchases (receipts, passes, failed saves, spoofing attempts);
 - the generated town (layout, budgets, every spot and person in place) and walking it as a player: prompts, the server's checks, the map, day and night, doors, traffic, homes and the Life Reveal flyover;
-- achievements, badges, daily streaks, challenges, Memory Stars, rebirth, leaderboards, profiles and a two-player trade through the real UI.
+- achievements, badges, daily streaks, challenges, Memory Stars, rebirth, leaderboards, profiles and a two-player trade through the real UI;
+- saving: a real playthrough saved and loaded again on another server, session locks between servers, crashed servers, failed and oversized saves, shutdowns, and saves from older and newer versions;
+- security: five players at once only ever changing their own data, garbage and other players' ids sent to every remote, request spam, privacy settings, Life Circle and city-event loopholes, trades interrupted at every step (including a server crash just before and just after the commit), and data deletion.
 
 Nothing has been play-tested inside Roblox Studio yet; see §4.
+
+### Saving and security (Phase 10)
+
+Everything is decided and stored on the server. The client only sends requests ("I pick choice 2"), and the server checks each one against the saved data before anything changes.
+
+**What's saved:** one profile per player (`Shared › Data › DataTemplate`):
+- every life in its save slot: age, stage, statistics, money, decisions, story, people and Life Reveal history;
+- previous lives (Life History);
+- Coins, items, purchases, achievements, challenges, Memory Stars, settings and privacy.
+
+A test plays a real life, leaves, and checks that rejoining on another server brings back exactly the same data.
+
+**Loading and saving safely**
+- **One server at a time.** Loading takes a *session lock*, so two servers can never both change a player's data (the usual way items get duplicated).
+  - Each visit is its own session. Even rejoining the same server waits for the last visit's final save.
+  - A server that has lost its lock can't overwrite newer data.
+  - The lock of a server that crashed is taken over after 5 minutes.
+- **Never play on blank data.** If a save can't be loaded, the player is told why and asked to rejoin, rather than starting from nothing.
+  - A save made by a newer version of the game is left untouched.
+  - Unreadable data is kept aside in the record, and the player starts fresh.
+  - Values of the wrong type are repaired, with a warning.
+  - If updating an old save fails, the save is left unchanged and its lock is given back at once.
+- **Saving** happens every minute, when you leave, and for everyone at once when a server shuts down. The shutdown save fits in Roblox's 30 seconds and includes players who were still loading.
+  - A failed final save keeps retrying in the background.
+  - Anything a DataStore can't store is fixed rather than failing the whole save.
+  - An oversized save trims the oldest Life History.
+- **All or nothing.** If anything goes wrong half-way through a change (a reward, a decision, a trade), every part of it is undone. A save never holds half a reward.
+
+**Robux purchases**
+- **Coin packs:** each receipt is granted once. Roblox is only told "granted" after the Coins are saved. A purchase that arrives as you leave is granted on your next visit (Roblox asks again).
+- **Passes** are checked with Roblox on every join. A pass bought during a visit applies straight away. It's checked again on your next join, because Roblox's ownership check can stay out of date for the rest of the visit where it was bought.
+- No remote can grant Coins, passes or items.
+
+**Trades can't half-happen.** A trade finishes in three steps, so both players end up agreeing even if a server crashes at any moment:
+1. Both saves record the trade as pending (nothing moves yet), and both are saved.
+2. One record in the trade ledger (its own DataStore) marks it committed. That is the moment it happens.
+3. Both inventories change, and the trade id is kept so it can never apply twice.
+
+What happens when something fails:
+- If a save fails in step 1, nothing is exchanged.
+- If the server stops after step 1, the ledger is checked the next time each player joins. A committed trade is finished for them; anything else is cancelled, and the ledger then refuses a late commit.
+- If the ledger can't be reached, the trade waits safely and finishes in the background.
+- While a trade is saving, it can't be changed or cancelled.
+
+**Exploit protection**
+- **Remotes:** every remote has a rate limit and validates every argument. Tests call all of them with garbage (wrong types, NaN, huge text, other players' ids and objects) and check that nothing breaks or changes.
+- **Rewards that depend on where you stand** (Memory Stars, world actions, talking to people, visiting districts) check three things:
+  - you're close enough;
+  - the district is open for your life;
+  - you could have walked there since your last one (teleporting doesn't count).
+- **Group events:**
+  - The cooldown belongs to each player and is saved, so leaving and re-forming a circle doesn't skip it.
+  - Only the players asked to vote are affected. Switching to another life during the vote leaves you out.
+  - City events re-check the life they're about to change.
+- **Request spam:** after you decline (or ignore) an invite or trade request, that player has to wait before asking you again: 20 seconds, then twice as long each time, up to 10 minutes. At most 3 of each can be waiting for you at once.
+- **Names:** names with `<` or `>` are refused, because they could add formatting on other players' screens. Every name is also filtered by Roblox.
+
+**Privacy (Settings → Privacy)**
+- **My life stats:** who sees your current life. With **Nobody**:
+  - circle friends see "Keeps their life private";
+  - you appear in their lives under your display name;
+  - you're left off the leaderboards;
+  - your house on Oak Street doesn't show your life.
+- **My Life Reveals** and **My past lives:** who sees your predicted futures and your past lives.
+- **Who can send me requests → Trade requests and circle invites** (new): Everyone, Friends (Roblox friends and your Life Circle) or Nobody.
+- Your data is only ever sent to you. Other players get only what your settings allow.
+
+**Leaderboards:** opening a board never writes anything. Each top list is read from Roblox at most once every 2 minutes, however many players look. Your own row always shows your live score.
+
+**Data deletion requests.** If Roblox sends you a "Right to be forgotten" request, open the published place with API access on (TESTING.md) and run this in the Studio command bar, using the user id from the request:
+
+```lua
+require(game.ServerScriptService.Server.Lib.DataErasure).Erase(123456789)
+```
+
+It removes their save and their leaderboard entries. The trade ledger never stores who traded.
 
 ### Achievements, rewards, leaderboards and trading (Phase 9)
 
@@ -60,7 +139,7 @@ Nothing has been play-tested inside Roblox Studio yet; see §4.
 - **🔄 Trading** cosmetic items between players in the same server, from Play With Friends or a profile:
   - Only items bought with Coins can be traded. VIP items, Coins and anything bought with Robux can't.
   - Pressing Ready locks in exactly the offer you see. Any change un-readies both players, and a 3-second countdown gives time to cancel.
-  - The server re-checks everything, swaps both inventories at once, gives the trade an id so it can never apply twice, and saves both players straight away. Both players' trade logs keep a record.
+  - The server re-checks everything and finishes the trade so it happens completely or not at all, even if a server crashes (see Phase 10). Both players' trade logs keep a record.
 - **🎓 Tutorial:** six short tips that appear at the right moments (first visit, first decision, first outcome, actions, exploring, first Life Reveal). You can skip it, and replay it from Help.
 - **❓ Help and support:**
   - Answers to the common questions, built from the real game data (stats, unlock ages, action counts).
@@ -294,8 +373,9 @@ ServerScriptService
    │     │  Adult, MiddleAge, Retirement  ModuleScripts  one per life stage
    │     └─ LifeAndWork                ModuleScript   multi-stage career & relationship scenarios
    ├─ Lib                              Folder
-   │  ├─ Actions, CoinRewards, Conditions, Consequences, MockDataStore, MockOrderedDataStore,
-   │  │  RandomEvents, Reveal, ScenarioPicker, SessionLock, Validate, Yearly   ModuleScripts
+   │  ├─ Actions, CoinRewards, Conditions, Consequences, DataErasure, MockDataStore,
+   │  │  MockOrderedDataStore, RandomEvents, RequestGuard, Reveal, ScenarioPicker,
+   │  │  SessionLock, TradeLedger, TravelCheck, Validate, Yearly   ModuleScripts
    ├─ Services                         Folder
    │  ├─ ChallengeService, CityEventService, CollectibleService, CosmeticsService,
    │  │  DailyService, DataService, LeaderboardService, LifeService, NPCService,
@@ -417,6 +497,23 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 - **Graphics:** Auto / Low / High controls shadows, post-effects and decorative motion. Auto picks Low on touch-only devices.
 - **Camera sensitivity:** saved and exposed for the game's own camera systems. Roblox doesn't let games change the default camera's mouse sensitivity.
 
+**Saving and security.** Every change to a player's data goes through `DataService.Update`, on the server:
+
+```
+ join ──► DataService ─ UpdateAsync + Lib/SessionLock.Acquire (one session at a time)
+             │          ─ DataTemplate.Upgrade (migrate + repair; on failure: lock given back, player told)
+             ├─► ProfileLoaded ─► TradeService.Reconcile (trades a crash left pending)
+             │                 ─► StoreService (passes re-checked with Roblox)
+ any change ─► DataService.Update(fn): checkpoint → fn → error? undo all → replicate to the owner only
+ autosave (60 s) · leave · shutdown ─► UpdateAsync + SessionLock.Write (only while this session owns the lock)
+
+ trade ─► TradeService.Execute: both saves hold it as pending ─► Lib/TradeLedger.Decide("Committed")
+                                ─► both inventories change once (ProcessedTrades) ─► saved
+ receipt ─► StoreService.ProcessReceipt: grant once (ProcessedReceipts) ─► SaveNow ─► PurchaseGranted
+ request ─► Net (rate limit) ─► Service validates arguments ─► privacy (SettingsService.CanView)
+            ─► Lib/RequestGuard (invites, trade requests) · Lib/TravelCheck (position rewards)
+```
+
 ---
 
 ## 3. Things you need to add in Studio
@@ -453,7 +550,11 @@ lune run tests/run.luau
 selene src
 ```
 
+To run only some parts (quicker), name their spec files: `lune run tests/only.luau save_spec security_spec`.
+
 Tests run the **real** `src/` files outside Roblox using [Lune](https://lune-org.github.io) and a fake Roblox API (`tests/harness.luau`). The client tests boot the real client against a real server harness, with remotes bridged and data deep-copied. They then click through the loading screen, menu, name entry, a whole life, the stats panel, settings, credits, save slots and delete confirmation, the shop (search, tabs, previews, buying, VIP, coin packs) and My Items. This runs at desktop, phone-portrait, phone-landscape (including rotating mid-decision) and gamepad layouts, and the tests fail on any script error.
+
+The saving and security tests use a mock DataStore that behaves like Roblox's: the same limits on keys and sizes, slow calls, injected failures, and update functions that may run twice. They run several simulated servers over the same stores to act out crashes and handovers.
 
 **What the harness can't check:** how things actually look, fonts, real tween timing, and real DataStore and text-filter behaviour. Please play-test in Studio. You should see:
 - Output shows `[Server] CHOOSE YOUR LIFE started with 20 services` and no red errors.

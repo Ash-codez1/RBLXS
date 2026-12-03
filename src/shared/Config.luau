@@ -7,18 +7,25 @@
 local Config = {}
 
 Config.GameName = "CHOOSE YOUR LIFE"
-Config.Version = "0.9.0"
+Config.Version = "0.10.0"
 -- Shown in Help → "Something not working?". Edit to point players to you.
 Config.Support = "Found a bug or need help? Message the game's creator on Roblox (their profile is on this game's page) and include the version number below. To report another player, open the Roblox menu (☰ or Esc) and choose Report."
 
 -- ===== Data =====
 Config.DataStoreName = "ChooseYourLife_PlayerData_v1"
 Config.DataKeyPrefix = "Player_"
-Config.AutosaveInterval = 60 -- seconds between automatic saves
-Config.SessionLockExpiry = 30 * 60 -- a lock older than this is treated as abandoned (server crash)
-Config.LoadRetries = 5
+Config.TradeStoreName = "ChooseYourLife_Trades_v1" -- one record per trade: Committed or Cancelled (Lib/TradeLedger)
+Config.AutosaveInterval = 60 -- seconds between automatic saves (each one also refreshes the session lock)
+-- A lock not refreshed for this long is treated as abandoned (its server crashed).
+-- Live servers refresh it every autosave, so this only matters after a crash.
+Config.SessionLockExpiry = 5 * 60
+Config.LockRetryDelay = 5 -- seconds between checks while waiting for another server to finish saving
+Config.LoadRetries = 5 -- attempts when DataStores return errors
 Config.LoadRetryDelay = 6 -- seconds; multiplied by attempt number
 Config.SaveRetries = 4
+Config.ReleaseRetries = 8 -- extra attempts (in the background) when a player's final save fails
+Config.ReleaseRetryDelay = 20 -- seconds between those attempts
+Config.MaxSaveSize = 4_000_000 -- characters; Roblox's limit per key is 4,194,304
 Config.MaxLifeHistory = 30 -- completed-life summaries kept per player
 Config.MaxStoryEntries = 120 -- story log entries kept in the active life
 Config.MaxProcessedReceipts = 50 -- dev-product receipts remembered to block duplicates

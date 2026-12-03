@@ -49,13 +49,21 @@ function RevealService.AreFriends(a: Player, b: Player): boolean
 	return value
 end
 
+-- "Self", "Friend" (Roblox friends, or members of the same Life Circle) or "Stranger".
+function RevealService.Relation(viewer: Player, target: Player): string
+	if viewer == target then
+		return "Self"
+	end
+	local circle = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
+	return if circle or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
+end
+
 function RevealService.CardFor(viewer: Player, target: Player)
 	local data = DataService.Get(target)
 	if not data then
 		return nil
 	end
-	local partyFriend = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
-	local relation = if viewer == target then "Self" elseif partyFriend or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
+	local relation = RevealService.Relation(viewer, target)
 	local entry = {
 		UserId = target.UserId,
 		DisplayName = target.DisplayName or target.Name,

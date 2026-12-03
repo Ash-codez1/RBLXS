@@ -11,6 +11,10 @@
 	        offering it), or in your own home for home spots,
 	      - then Actions.World checks age, career, unlocks, money and the
 	        2-actions-per-decision budget (shared with the People panel).
+	  • rewards that depend on where you stand (world actions, talking to
+	    people, district visits, Memory Stars) also need a believable trip
+	    since the last one (Lib/TravelCheck), so teleporting around town
+	    doesn't collect them all in seconds. Respawning starts afresh.
 
 	Hooks set by other services (avoids circular requires):
 	  WorldService.NPCPosition(npcId) -> Vector3?      (NPCService)
@@ -33,6 +37,7 @@ local NPCs = require(Shared.Data.NPCs)
 
 local Server = script.Parent.Parent
 local Validate = require(Server.Lib.Validate)
+local TravelCheck = require(Server.Lib.TravelCheck)
 local Town = require(Server.World.Town)
 
 local LifeService = require(script.Parent.LifeService)
@@ -54,6 +59,14 @@ end
 
 local world: Folder? = nil
 local spotParts: { [string]: { BasePart } } = {}
+local travel = TravelCheck.new()
+
+-- True if `player` could have travelled to `position` since their last
+-- position-checked reward (and records it). Used by CollectibleService too.
+function WorldService.CheckTravel(player: Player, position: Vector3): boolean
+	return travel:Allow(player, position)
+end
+WorldService._travel = travel -- for tests
 
 function WorldService.Folder(): Folder?
 	return world
@@ -140,6 +153,9 @@ function WorldService.Use(player: Player, spotId: string, npcId: string?)
 			return false, "TooFar"
 		end
 	end
+	if not travel:Allow(player, position) then
+		return false, "TooFast"
+	end
 	local ok, result = LifeService.WorldAction(player, spotId, extra)
 	if ok then
 		DataService.Update(player, function(d)
@@ -172,6 +188,9 @@ function WorldService.Talk(player: Player, npcId: string)
 	if not position or not npcPosition or (npcPosition - position).Magnitude > WorldService.MaxNPCDistance then
 		return false, "TooFar"
 	end
+	if not travel:Allow(player, position) then
+		return false, "TooFast"
+	end
 	ProgressService.Mark(player, "NPCsTalked", npcId)
 	return true
 end
@@ -185,7 +204,7 @@ function WorldService.CheckVisits()
 			local districtId = World.DistrictAt(position.X, position.Z)
 			local life = data.Slots[data.ActiveSlot]
 			local stage = World.StageOf(if type(life) == "table" then life else nil)
-			if districtId and not data.Lifetime.DistrictsVisited[districtId] and World.IsUnlocked(districtId, stage) then
+			if districtId and not data.Lifetime.DistrictsVisited[districtId] and World.IsUnlocked(districtId, stage) and travel:Allow(player, position) then
 				ProgressService.Mark(player, "DistrictsVisited", districtId)
 			end
 		end
@@ -242,6 +261,19 @@ function WorldService.Init()
 end
 
 function WorldService.Start()
+	-- A new character (spawning, respawning) starts the travel check afresh.
+	local function watch(player: Player)
+		player.CharacterAdded:Connect(function()
+			travel:Reset(player)
+		end)
+	end
+	Players.PlayerAdded:Connect(watch)
+	for _, player in ipairs(Players:GetPlayers()) do
+		watch(player)
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		travel:Reset(player)
+	end)
 	Net.Handle("WorldAction", function(player, spotId, npcId)
 		local id = Validate.Id(spotId, 32)
 		if not id then

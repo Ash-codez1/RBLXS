@@ -90,6 +90,9 @@ local function inCircle(userId: number): boolean
 end
 
 local function memberSummary(m): string
+	if m.Private then
+		return "Keeps their life private"
+	end
 	if not m.LifeName then
 		return "No life yet"
 	end

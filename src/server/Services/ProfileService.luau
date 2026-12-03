@@ -33,13 +33,7 @@ ProfileService.Priority = 27
 local count = Achievements.Count
 
 -- Same relationship rules as Life Reveal comparisons (circle members count as friends).
-local function relation(viewer: Player, target: Player): string
-	if viewer == target then
-		return "Self"
-	end
-	local circle = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
-	return if circle or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
-end
+local relation = RevealService.Relation
 
 function ProfileService.Build(viewer: Player, target: Player)
 	local data = DataService.Get(target)

@@ -36,6 +36,7 @@ local Signal = require(Shared.Util.Signal)
 local LifeStages = require(Shared.Data.LifeStages)
 local DataTemplate = require(Shared.Data.DataTemplate)
 local TableUtil = require(Shared.Util.TableUtil)
+local Format = require(Shared.Util.Format)
 local Config = require(Shared.Config)
 local Legacy = require(Shared.Data.Legacy)
 
@@ -82,6 +83,11 @@ local function cleanName(raw: any): string?
 	local name = raw:gsub("%c", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
 	local length = utf8.len(name)
 	if not length or length < NAME_MIN or length > NAME_MAX then
+		return nil
+	end
+	-- Life names appear on other players' screens; "<" and ">" could add
+	-- rich-text tags there, so they aren't allowed.
+	if name:find("[<>]") then
 		return nil
 	end
 	return name
@@ -134,7 +140,7 @@ function LifeService.ToClient(scenario, life)
 		Id = scenario.Id,
 		Icon = scenario.Icon or "✨",
 		Title = scenario.Title,
-		Description = (scenario.Description:gsub("{name}", life.Name)),
+		Description = Format.Personalise(scenario.Description, life.Name),
 		Age = life.Age,
 		Stage = life.Stage,
 		StageName = stage.DisplayName,

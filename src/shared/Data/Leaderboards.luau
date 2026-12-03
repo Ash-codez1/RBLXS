@@ -7,6 +7,9 @@
 
 local Leaderboards = {}
 
+-- OrderedDataStore name prefix: one store per board ("CYL_LB_LivesCompleted", …).
+Leaderboards.StorePrefix = "CYL_LB_"
+
 local function count(set): number
 	local n = 0
 	for _ in pairs(set or {}) do

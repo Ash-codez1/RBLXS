@@ -161,9 +161,14 @@ return function(H)
 		saveFails = true
 		local coins = data().Coins
 		eq(receipt("r-5", 111), H.Enum.ProductPurchaseDecision.NotProcessedYet, "save failed: Roblox will retry")
+		eq(receipt("r-5", 111), H.Enum.ProductPurchaseDecision.NotProcessedYet, "a retry while saving still fails is not confirmed either")
+		eq(data().Coins, coins + 500, "granted once in memory")
 		saveFails = false
-		eq(receipt("r-5", 111), H.Enum.ProductPurchaseDecision.PurchaseGranted, "the retry is confirmed")
-		eq(data().Coins, coins + 500, "granted once across the retry")
+		eq(receipt("r-5", 111), H.Enum.ProductPurchaseDecision.PurchaseGranted, "the retry is confirmed once it's saved")
+		eq(data().Coins, coins + 500, "granted once across the retries")
+		local saved = store:GetAsync("Player_4001")
+		eq(saved.Data.Coins, coins + 500, "the confirmed grant is in the save")
+		ok(table.find(saved.Data.ProcessedReceipts, "r-5"), "with its receipt id")
 	end)
 
 	section("Robux: game passes")

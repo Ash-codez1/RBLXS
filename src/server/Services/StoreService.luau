@@ -135,14 +135,23 @@ function StoreService.ProcessReceipt(receipt)
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 	if table.find(data.ProcessedReceipts, receipt.PurchaseId) then
-		return Enum.ProductPurchaseDecision.PurchaseGranted -- already granted earlier
+		-- Granted earlier. Confirm only once that grant is safely saved: if the
+		-- earlier save failed, Roblox asks again and we try the save again.
+		if DataService.SaveNow(player) then
+			return Enum.ProductPurchaseDecision.PurchaseGranted
+		end
+		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
-	DataService.Update(player, function(d)
+	local updated = DataService.Update(player, function(d)
 		d.Coins += product.Coins
 		d.Lifetime.CoinsBought += product.Coins
 		table.insert(d.ProcessedReceipts, receipt.PurchaseId)
 		TableUtil.TrimArray(d.ProcessedReceipts, Config.MaxProcessedReceipts)
 	end)
+	if not updated then
+		-- They're leaving and their final save has started: grant it on their next join.
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
 	if not DataService.SaveNow(player) then
 		-- Keep the in-memory grant (the receipt id blocks a double grant if
 		-- Roblox retries in this session), but don't confirm until it's saved.

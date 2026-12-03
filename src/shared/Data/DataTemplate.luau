@@ -19,11 +19,14 @@
 	├─ Challenges         daily + weekly challenge progress
 	├─ Lifetime           totals across every life (for profiles + leaderboards)
 	├─ Settings           client preferences (validated on the server)
-	├─ Privacy            what friends may see in comparisons
+	├─ Privacy            what others may see, and who may send you requests
 	├─ Tutorial           onboarding progress
 	├─ BadgesAwarded      Roblox badges already awarded
+	├─ Cooldowns          per-player cooldowns that must survive server hops
 	├─ TradeLog           recent cosmetic trades (for support)
-	├─ ProcessedTrades    recent trade ids (duplicate guard)
+	├─ PendingTrades      trades saved but not finished yet (TradeService
+	│                     finishes or cancels them on the next join)
+	├─ ProcessedTrades    recent trade ids (a trade is applied at most once)
 	└─ ProcessedReceipts  recent developer-product receipt ids (duplicate guard)
 ]]
 
@@ -56,6 +59,7 @@ DataTemplate.DefaultPrivacy = {
 	ShareStats = "Friends", -- "Everyone" | "Friends" | "Nobody"
 	ShareReveals = "Friends",
 	ShareHistory = "Friends",
+	Requests = "Everyone", -- who may send you trade requests and circle invites
 }
 
 local profileTemplate = {
@@ -106,8 +110,10 @@ local profileTemplate = {
 		NPCsTalked = {}, -- { [npcId] = true }
 		DistrictsVisited = {}, -- { [districtId] = true }
 	},
+	Cooldowns = { GroupEvent = 0 }, -- os.time() of the last group event you took part in
 	TradeLog = {}, -- recent trades { Id, With, Gave, Got, Time } (capped)
-	ProcessedTrades = {}, -- recent trade ids (duplicate guard)
+	PendingTrades = {}, -- { [tradeId] = { With, WithName, Gives, Gets, Time } } see TradeService
+	ProcessedTrades = {}, -- recent trade ids (a trade is applied at most once)
 	Settings = DataTemplate.DefaultSettings,
 	Privacy = DataTemplate.DefaultPrivacy,
 	Tutorial = { Completed = false, Step = 0 },
@@ -220,7 +226,10 @@ DataTemplate.Migrations = {
 	Brings any loaded profile up to date:
 	  1. run migrations from its version to CurrentVersion
 	  2. fill any keys added to the template since it was saved
-	Returns the profile (mutated in place) or nil + reason if unusable.
+	  3. repair values of the wrong type (back to their defaults) and make
+	     sure Coins is a whole, non-negative number
+	Returns the profile (mutated in place), nil, repairedPaths
+	or nil + reason if unusable.
 ]]
 function DataTemplate.Upgrade(profile: any)
 	if type(profile) ~= "table" then
@@ -240,13 +249,19 @@ function DataTemplate.Upgrade(profile: any)
 		version += 1
 		profile.Version = version
 	end
+	local repaired = TableUtil.RepairTypes(profile, profileTemplate)
 	TableUtil.Reconcile(profile, profileTemplate)
+	if profile.Coins < 0 or profile.Coins % 1 ~= 0 then
+		table.insert(repaired, "root.Coins (" .. tostring(profile.Coins) .. ")")
+		profile.Coins = math.max(0, math.floor(profile.Coins))
+	end
 
 	-- Reconcile active lives too, so lives saved before new fields existed keep working.
 	local lifeTemplate = DataTemplate.NewLife("", 0)
 	for _, slotId in ipairs(DataTemplate.SlotIds) do
 		local life = profile.Slots[slotId]
 		if type(life) == "table" then
+			TableUtil.RepairTypes(life, lifeTemplate, "root.Slots." .. slotId, repaired)
 			TableUtil.Reconcile(life, lifeTemplate)
 		elseif life ~= false then
 			profile.Slots[slotId] = false
@@ -255,7 +270,7 @@ function DataTemplate.Upgrade(profile: any)
 	if profile.Slots[profile.ActiveSlot] == nil then
 		profile.ActiveSlot = DataTemplate.SlotIds[1]
 	end
-	return profile
+	return profile, nil, repaired
 end
 
 return DataTemplate

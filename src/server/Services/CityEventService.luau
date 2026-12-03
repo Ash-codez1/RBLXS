@@ -141,10 +141,16 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 	if not event.Invited[player] then
 		return false, "NotEligible"
 	end
-	local result
+	local result, ineligible = nil, false
 	DataService.Update(player, function(d)
 		local life = d.Slots[d.ActiveSlot]
 		if type(life) ~= "table" or life.Completed then
+			return
+		end
+		-- Checked again on the life it will change: switching to another life
+		-- after the invite doesn't get round the event's requirements.
+		if not Conditions.Check(life, event.Def.Requires) then
+			ineligible = true
 			return
 		end
 		local lifeRng = Random.new((life.Seed + #life.Decisions * 17 + event.Id * 13) % 2147483646 + 1)
@@ -164,6 +170,9 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 			Lucky = event.OutcomeIndex > 0,
 		}
 	end)
+	if ineligible then
+		return false, "NotEligible"
+	end
 	if not result then
 		return false, "NoLife"
 	end

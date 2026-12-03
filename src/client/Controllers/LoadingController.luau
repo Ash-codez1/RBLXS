@@ -8,6 +8,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Net = require(ReplicatedStorage:WaitForChild("Shared").Net)
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 local Create = require(UILib.Create)
@@ -115,8 +116,15 @@ function LoadingController.Init()
 end
 
 function LoadingController.Start()
+	local serverStatus = nil
+	Net.OnEvent("LoadStatus", function(text)
+		if type(text) == "string" and not LoadingController.Done then
+			serverStatus = text
+			status.Text = text
+		end
+	end)
 	task.delay(20, function()
-		if not LoadingController.Done then
+		if not LoadingController.Done and not serverStatus then
 			status.Text = "Still loading… if this takes much longer, try rejoining."
 		end
 	end)

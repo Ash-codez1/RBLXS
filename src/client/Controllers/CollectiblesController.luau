@@ -52,7 +52,8 @@ function CollectiblesController.Collect(starId: string)
 		AudioController.Play("Positive")
 		Explore.ShowCard("✨ Memory Star found!", ("%d of %d found · +%d 🪙"):format(result.Found, result.Total, result.Coins) .. (if result.Found == result.Total then "\n🌟 You found them all!" else ""), nil, "Result")
 	elseif result ~= "AlreadyFound" then
-		Explore.ShowCard("✨ Memory Star", if result == "TooFar" then "Get a little closer." else "Couldn't collect it right now.", nil, "Problem")
+		local why = if result == "TooFar" then "Get a little closer." elseif result == "Locked" then "This part of town hasn't opened for your life yet." elseif result == "TooFast" then "Catch your breath for a moment, then try again." else "Couldn't collect it right now."
+		Explore.ShowCard("✨ Memory Star", why, nil, "Problem")
 	end
 	CollectiblesController.Refresh()
 	return ok, result

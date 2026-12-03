@@ -17,6 +17,17 @@
 	  part of. Group events don't use a decision or change anyone's age.
 	  Each member's life also gains the others as named friends and records
 	  the shared moment (it appears in the Final Reveal).
+	  Only the players who were asked to vote are affected: someone who joins
+	  while a vote is running waits for the next one, and a voter whose life
+	  changed (another save slot, or it no longer qualifies) is left out.
+	  The cooldown belongs to each PLAYER (saved in their profile), so
+	  leaving and re-forming a circle doesn't skip it.
+
+	Invites respect the receiver's "Requests" privacy setting, and a player
+	who declines (or ignores) an invite isn't asked again by the same person
+	straight away (Lib/RequestGuard: the wait doubles after every decline).
+	Circle members only see each other's current life if "My life stats"
+	allows it.
 
 	Group Life Reveal (PartyStartReveal): everyone watches each member's
 	predicted futures, then a "most likely to…" board. Privacy settings
@@ -41,6 +52,7 @@ local Careers = require(Shared.Data.Careers)
 local Style = require(Shared.Util.Style)
 
 local Server = script.Parent.Parent
+local RequestGuard = require(Server.Lib.RequestGuard)
 local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
@@ -49,6 +61,7 @@ local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
 local RevealService = require(script.Parent.RevealService)
+local SettingsService = require(script.Parent.SettingsService)
 
 local PartyService = {}
 PartyService.Priority = 36
@@ -59,6 +72,7 @@ PartyService.VoteSeconds = 40
 PartyService.EventCooldown = 90
 PartyService.RevealCooldown = 45
 PartyService.MaxSharedMoments = 10
+PartyService.MaxPendingInvites = 3 -- invites one player can have waiting at once
 
 PartyService.EventResolved = Signal.new() -- (party, scenario, choiceId, outcomeIndex)
 
@@ -67,6 +81,8 @@ local partyOf: { [Player]: any } = {}
 local invites = {}
 local counters = { Party = 0, Invite = 0, Event = 0, Reveal = 0 }
 local rng = Random.new()
+local inviteGuard = RequestGuard.new()
+local revealUsedAt: { [number]: number } = {} -- [userId] = when they last took part in a group reveal
 
 -- ===== Helpers =====
 local function now(): number
@@ -105,14 +121,41 @@ function PartyService.SameParty(a: Player, b: Player): boolean
 	return partyOf[a] ~= nil and partyOf[a] == partyOf[b]
 end
 
-local function memberInfo(party, player: Player)
+-- Seconds until `player` can take part in another group event (0 = now).
+local function eventWait(player: Player): number
+	local data = DataService.Get(player)
+	local last = data and type(data.Cooldowns) == "table" and data.Cooldowns.GroupEvent or 0
+	return math.max(0, PartyService.EventCooldown - (os.time() - last))
+end
+
+local function revealWait(player: Player): number
+	return math.max(0, PartyService.RevealCooldown - (now() - (revealUsedAt[player.UserId] or -math.huge)))
+end
+
+-- The longest wait of anyone in the circle.
+local function circleWait(party, waitFor: (Player) -> number): number
+	local longest = 0
+	for _, member in ipairs(party.Members) do
+		longest = math.max(longest, waitFor(member))
+	end
+	return longest
+end
+
+-- May `viewer` know about `player`'s current life? ("My life stats" privacy)
+local function canSeeLife(viewer: Player, player: Player): boolean
+	return SettingsService.CanView(player, "ShareStats", RevealService.Relation(viewer, player))
+end
+
+local function memberInfo(party, player: Player, viewer: Player)
 	local info = { UserId = player.UserId, DisplayName = displayName(player), IsLeader = party.Leader == player }
 	local data = DataService.Get(player)
 	if data then
 		info.Style = Style.Public(data.Inventory.Equipped)
 	end
 	local life = DataService.GetActiveLife(player)
-	if life then
+	if life and not canSeeLife(viewer, player) then
+		info.Private = true
+	elseif life then
 		info.LifeName = life.Name
 		info.Age = life.Age
 		info.StageName = LifeStages.Get(life.Stage).DisplayName
@@ -122,10 +165,11 @@ local function memberInfo(party, player: Player)
 	return info
 end
 
-function PartyService.State(party)
+-- The circle as `viewer` sees it (privacy settings apply per viewer).
+function PartyService.State(party, viewer: Player)
 	local members = {}
 	for _, member in ipairs(party.Members) do
-		table.insert(members, memberInfo(party, member))
+		table.insert(members, memberInfo(party, member, viewer))
 	end
 	return {
 		Id = party.Id,
@@ -133,15 +177,14 @@ function PartyService.State(party)
 		Members = members,
 		MaxMembers = PartyService.MaxMembers,
 		EventActive = party.Event ~= nil,
-		EventCooldown = math.max(0, math.ceil(PartyService.EventCooldown - (now() - party.LastEventAt))),
-		RevealCooldown = math.max(0, math.ceil(PartyService.RevealCooldown - (now() - party.LastRevealAt))),
+		EventCooldown = math.ceil(circleWait(party, eventWait)),
+		RevealCooldown = math.ceil(circleWait(party, revealWait)),
 	}
 end
 
 local function broadcast(party)
-	local state = PartyService.State(party)
 	for _, member in ipairs(party.Members) do
-		Net.Fire("PartyUpdate", member, state)
+		Net.Fire("PartyUpdate", member, PartyService.State(party, member))
 	end
 end
 
@@ -200,7 +243,18 @@ local function removeFromParty(player: Player, reason: string?)
 	broadcast(party)
 end
 
+-- Ignored invites count as declines for RequestGuard.
+local function expireInvites()
+	for id, invite in pairs(invites) do
+		if invite.Expires < now() then
+			invites[id] = nil
+			inviteGuard:Declined(invite.From, invite.To)
+		end
+	end
+end
+
 function PartyService.Invite(player: Player, targetUserId: any)
+	expireInvites()
 	local target = findPlayer(targetUserId)
 	if not target then
 		return false, "NotHere"
@@ -218,10 +272,24 @@ function PartyService.Invite(player: Player, targetUserId: any)
 	if party and #party.Members >= PartyService.MaxMembers then
 		return false, "PartyFull"
 	end
+	local waiting = 0
 	for _, invite in pairs(invites) do
-		if invite.From == player and invite.To == target and invite.Expires > now() then
+		if invite.From == player and invite.To == target then
 			return false, "AlreadyInvited"
 		end
+		if invite.To == target then
+			waiting += 1
+		end
+	end
+	if not SettingsService.CanView(target, "Requests", RevealService.Relation(target, player)) then
+		return false, "NotAccepting"
+	end
+	local allowed, why, seconds = inviteGuard:Check(player, target)
+	if not allowed then
+		return false, why, seconds
+	end
+	if waiting >= PartyService.MaxPendingInvites then
+		return false, "TheyHaveInvites"
 	end
 	counters.Invite += 1
 	local id = "inv" .. counters.Invite
@@ -239,17 +307,22 @@ function PartyService.Respond(player: Player, inviteId: any, accept: any)
 		return false, "NoInvite"
 	end
 	invites[inviteId] = nil
+	local from = invite.From
 	if invite.Expires < now() then
+		if accept ~= true then
+			inviteGuard:Declined(from, player)
+		end
 		return false, "Expired"
 	end
-	local from = invite.From
 	if not from.Parent then
 		return false, "NotHere"
 	end
 	if accept ~= true then
+		inviteGuard:Declined(from, player)
 		notify(from, displayName(player) .. " declined your invite.")
 		return true, { Joined = false }
 	end
+	inviteGuard:Accepted(from, player)
 	local party = partyOf[from]
 	if party and #party.Members >= PartyService.MaxMembers then
 		return false, "PartyFull"
@@ -259,7 +332,7 @@ function PartyService.Respond(player: Player, inviteId: any, accept: any)
 	end
 	if not party then
 		counters.Party += 1
-		party = { Id = "circle" .. counters.Party, Leader = from, Members = { from }, LastEventAt = -math.huge, LastRevealAt = -math.huge, Recent = {} }
+		party = { Id = "circle" .. counters.Party, Leader = from, Members = { from }, Recent = {} }
 		parties[party.Id] = party
 		partyOf[from] = party
 	end
@@ -344,17 +417,19 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 	if party.Event then
 		return false, "EventActive"
 	end
-	local wait = PartyService.EventCooldown - (now() - party.LastEventAt)
+	local wait = circleWait(party, eventWait)
 	if wait > 0 then
 		return false, "Cooldown", math.ceil(wait)
 	end
 	local lives = {}
+	local lifeOf = {} -- [voter] = { Slot, Seed }: the life they're voting with
 	for _, member in ipairs(party.Members) do
 		local life = activeLife(member)
 		if not life then
 			return false, "NotEveryoneReady", displayName(member)
 		end
 		table.insert(lives, life)
+		lifeOf[member] = { Slot = DataService.Get(member).ActiveSlot, Seed = life.Seed }
 	end
 	local eligible = PartyService.EligibleScenarios(lives)
 	local scenario
@@ -387,6 +462,7 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 		Id = counters.Event,
 		Scenario = scenario,
 		Voters = table.clone(party.Members),
+		LifeOf = lifeOf,
 		Votes = {},
 		Locked = {},
 		StartedBy = player,
@@ -456,8 +532,10 @@ function PartyService.Vote(player: Player, eventId: any, choiceId: any)
 	for voter, choice in pairs(event.Votes) do
 		votes[tostring(voter.UserId)] = choice
 	end
-	for _, member in ipairs(party.Members) do
-		Net.Fire("GroupVote", member, { EventId = event.Id, Votes = votes })
+	for _, voter in ipairs(event.Voters) do
+		if partyOf[voter] == party then
+			Net.Fire("GroupVote", voter, { EventId = event.Id, Votes = votes })
+		end
 	end
 	local everyone = true
 	for _, voter in ipairs(event.Voters) do
@@ -481,7 +559,6 @@ function resolveEvent(party)
 		return
 	end
 	party.Event = nil
-	party.LastEventAt = now()
 	table.insert(party.Recent, event.Scenario.Id)
 	if #party.Recent > 4 then
 		table.remove(party.Recent, 1)
@@ -517,17 +594,31 @@ function resolveEvent(party)
 	local choice = scenario.ChoiceById[choiceId]
 	local outcomeIndex = Consequences.RollOutcome(choice.Effects, rng) -- shared fate
 
-	local members = table.clone(party.Members)
+	-- Only the players who were asked to vote and are still in the circle.
+	local members = {}
+	for _, voter in ipairs(event.Voters) do
+		if partyOf[voter] == party then
+			table.insert(members, voter)
+		end
+	end
+	-- How each member appears in the others' lives: their life's name if
+	-- "My life stats" lets the other member see it, otherwise their display name.
 	local lifeNames = {}
 	for _, member in ipairs(members) do
 		local life = DataService.GetActiveLife(member)
 		lifeNames[member] = if life then life.Name else displayName(member)
 	end
+	local function nameIn(viewer: Player, other: Player): string
+		return if canSeeLife(viewer, other) then lifeNames[other] else displayName(other)
+	end
 	for _, member in ipairs(members) do
-		local result
-		DataService.Update(member, function(d)
+		local result, skipped = nil, false
+		local applied, err = pcall(DataService.Update, member, function(d)
 			local life = d.Slots[d.ActiveSlot]
-			if type(life) ~= "table" or life.Completed then
+			local votedWith = event.LifeOf[member]
+			-- Still the same life they voted with, and it still qualifies.
+			if type(life) ~= "table" or life.Completed or not votedWith or d.ActiveSlot ~= votedWith.Slot or life.Seed ~= votedWith.Seed or not Conditions.Check(life, scenario.Requires) or not Conditions.Check(life, choice.Requires) then
+				skipped = true
 				return
 			end
 			local memberRng = Random.new((life.Seed + #life.Decisions * 31 + event.Id * 7) % 2147483646 + 1)
@@ -536,7 +627,8 @@ function resolveEvent(party)
 			local others = {}
 			for _, other in ipairs(members) do
 				if other ~= member then
-					table.insert(others, lifeNames[other])
+					local shownAs = nameIn(member, other)
+					table.insert(others, shownAs)
 					local existing = nil
 					for _, person in ipairs(life.People) do
 						if person.PlayerUserId == other.UserId then
@@ -546,7 +638,7 @@ function resolveEvent(party)
 					if existing then
 						Consequences.ChangeBond(existing, 5, summary)
 					else
-						local added = People.AddNamed(life, "Friend", lifeNames[other], other.UserId, 70)
+						local added = People.AddNamed(life, "Friend", shownAs, other.UserId, 70)
 						if added then
 							table.insert(summary.LifeChanges, ("🤝 %s (%s) is now in your People"):format(added.Name, displayName(other)))
 						end
@@ -560,6 +652,7 @@ function resolveEvent(party)
 			summary.Applied.Wealth = nil
 			local coins = CoinRewards.Grant(d, Config.GroupEventCoins)
 			d.Lifetime.GroupDecisions += 1
+			d.Cooldowns.GroupEvent = os.time() -- per player: re-forming the circle doesn't skip it
 			result = {
 				Coins = coins,
 				EventId = event.Id,
@@ -580,8 +673,13 @@ function resolveEvent(party)
 				BondChanges = summary.BondChanges,
 			}
 		end)
-		if result and member.Parent then
+		if not applied then
+			-- One member's problem never stops the others getting their result.
+			warn(("[PartyService] Couldn't apply group event %s to %s: %s"):format(scenario.Id, member.Name, tostring(err)))
+		elseif result and member.Parent then
 			Net.Fire("GroupEventResult", member, result)
+		elseif skipped and member.Parent then
+			notify(member, "Your life changed during the vote, so this group decision didn't apply to you.", "Warning")
 		end
 	end
 	PartyService.EventResolved:Fire(party, scenario, choiceId, outcomeIndex)
@@ -618,11 +716,13 @@ function PartyService.StartReveal(player: Player)
 	if not party then
 		return false, "NoParty"
 	end
-	local wait = PartyService.RevealCooldown - (now() - party.LastRevealAt)
+	local wait = circleWait(party, revealWait)
 	if wait > 0 then
 		return false, "Cooldown", math.ceil(wait)
 	end
-	party.LastRevealAt = now()
+	for _, member in ipairs(party.Members) do
+		revealUsedAt[member.UserId] = now()
+	end
 	counters.Reveal += 1
 	for _, viewer in ipairs(party.Members) do
 		local cards = {}
@@ -644,6 +744,17 @@ function PartyService.StartReveal(player: Player)
 end
 
 -- ===== Joining friends in other servers =====
+-- For tests: let everyone take part in group events and reveals again straight away.
+function PartyService._clearCooldowns()
+	table.clear(revealUsedAt)
+	for _, player in ipairs(Players:GetPlayers()) do
+		DataService.Update(player, function(d)
+			d.Cooldowns.GroupEvent = 0
+		end)
+	end
+end
+PartyService._inviteGuard = inviteGuard
+
 local function looksLikeJobId(value: any): boolean
 	return type(value) == "string" and #value <= 64 and value:match("^[%w%-]+$") ~= nil
 end
@@ -682,7 +793,7 @@ function PartyService.Start()
 	Net.Handle("JoinFriendServer", PartyService.JoinFriendServer)
 	Net.Handle("GetPartyState", function(player)
 		local party = partyOf[player]
-		return true, if party then PartyService.State(party) else false
+		return true, if party then PartyService.State(party, player) else false
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		removeFromParty(player)
@@ -692,15 +803,12 @@ function PartyService.Start()
 			end
 		end
 	end)
-	-- Tidy expired invites.
+	-- Tidy expired invites (an ignored invite counts as a decline).
 	task.spawn(function()
 		while true do
 			task.wait(30)
-			for id, invite in pairs(invites) do
-				if invite.Expires < now() then
-					invites[id] = nil
-				end
-			end
+			expireInvites()
+			inviteGuard:Prune()
 		end
 	end)
 end

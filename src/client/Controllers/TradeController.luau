@@ -37,6 +37,12 @@ local ERRORS = {
 	AlreadyTrading = "You're already in a trade.",
 	TheyAreTrading = "They're already trading with someone.",
 	Cooldown = "Wait a few seconds before sending another request.",
+	AlreadyAsked = "You've already asked them. They have 30 seconds to answer.",
+	NotAccepting = "They aren't accepting trade requests right now.",
+	TooSoon = "They said no a moment ago. You can ask again in a little while.",
+	TheyHaveRequests = "They already have a few trade requests waiting. Try again soon.",
+	TradeFinishing = "Your last trade is still being saved. Try again in a moment.",
+	Finishing = "The trade is being saved, so it can't be changed now.",
 	NoRequest = "That trade request has expired.",
 	Expired = "That trade request has expired.",
 	NotOwned = "You don't own that item any more.",
@@ -114,7 +120,7 @@ local function render()
 		return
 	end
 	handle.Clear()
-	handle.Subtitle.Text = if state.Countdown then ("Trading in %d…"):format(state.Countdown) else "Both players must press Ready"
+	handle.Subtitle.Text = if state.Finishing then "💾 Saving the trade on both accounts…" elseif state.Countdown then ("Trading in %d…"):format(state.Countdown) else "Both players must press Ready"
 	local scroll = handle.Scroll
 	local sides = Create("Frame", { Name = "Sides", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = scroll })
 	local narrow = UIController.IsNarrow()
@@ -155,6 +161,11 @@ local function render()
 
 	local row = Create("Frame", { Name = "Buttons", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 54), LayoutOrder = 4, Parent = scroll })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = row
+	if state.Finishing then
+		-- Both accounts are being saved; nothing can change now.
+		Create.Label({ Name = "Finishing", Text = "💾 Saving the trade on both accounts. This only takes a moment…", FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.TextDim, Size = UDim2.new(1, 0, 1, 0), Parent = row })
+		return
+	end
 	Components.Button({ Name = "ReadyButton", Text = if state.MyReady then "Not ready" else "Ready", Icon = if state.MyReady then "↩️" else "✅", Style = if state.MyReady then "Secondary" else "Primary", Size = UDim2.fromOffset(220, 52), Parent = row, LayoutOrder = 1, OnClick = function()
 		local ok, result = Net.Invoke("TradeReady", state.SessionId, state.Version, not state.MyReady)
 		if not ok then

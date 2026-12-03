@@ -112,6 +112,21 @@ local function render()
 		end })
 	end
 
+	Create.Label({
+		Text = "Leaderboards show your totals (lives lived, achievements, richest life, best streak, Memory Stars) to everyone, and your house on Oak Street shows how your life is going, unless “My life stats” is Nobody.",
+		TextSize = Theme.TextSize.Small,
+		TextColor3 = Theme.Color.TextFaint,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = nextOrder(),
+		Parent = column,
+	})
+
+	section(column, "🤝  WHO CAN SEND ME REQUESTS", nextOrder())
+	Components.Selector({ Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+		SettingsController.SetPrivacy("Requests", v)
+	end })
+
 	saveLabel = Create.Label({
 		Text = "✓ Changes save automatically",
 		TextSize = Theme.TextSize.Small,

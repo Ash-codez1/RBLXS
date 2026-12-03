@@ -78,7 +78,12 @@ function TableUtil.IsSerializable(value: any, path: string?): (boolean, string?)
 			return false, here .. " (non-finite number)"
 		end
 		return true
-	elseif kind == "string" or kind == "boolean" or kind == "nil" then
+	elseif kind == "string" then
+		if utf8.len(value) == nil then
+			return false, here .. " (invalid text)"
+		end
+		return true
+	elseif kind == "boolean" or kind == "nil" then
 		return true
 	elseif kind ~= "table" then
 		return false, here .. " (" .. kind .. ")"
@@ -99,6 +104,127 @@ function TableUtil.IsSerializable(value: any, path: string?): (boolean, string?)
 		end
 	end
 	return true
+end
+
+--[[
+	Returns a copy of `value` that a DataStore can save, plus a list of what
+	had to be fixed (empty when nothing was wrong). Used just before saving
+	so one bad value can never stop a player's whole save:
+	  • NaN and ±inf become 0
+	  • functions, Instances and other userdata are dropped
+	  • invalid UTF-8 text has its bad bytes replaced with "?"
+	  • dictionaries' non-string keys become strings; holes are closed in arrays
+	  • metatables are ignored and reference cycles are cut
+]]
+function TableUtil.Sanitize(value: any, path: string?, problems: { string }?, seen: { [any]: boolean }?): (any, { string })
+	local found = problems or {}
+	local visiting = seen or {}
+	local here = path or "root"
+	local kind = type(value)
+	if kind == "number" then
+		if value ~= value or value == math.huge or value == -math.huge then
+			table.insert(found, here .. " (non-finite number)")
+			return 0, found
+		end
+		return value, found
+	elseif kind == "string" then
+		if utf8.len(value) == nil then
+			table.insert(found, here .. " (invalid text)")
+			return (value:gsub("[\128-\255]", "?")), found
+		end
+		return value, found
+	elseif kind == "boolean" or kind == "nil" then
+		return value, found
+	elseif kind ~= "table" then
+		table.insert(found, here .. " (" .. kind .. ")")
+		return nil, found
+	end
+	if visiting[value] then
+		table.insert(found, here .. " (cycle)")
+		return nil, found
+	end
+	visiting[value] = true
+	local out = {}
+	if TableUtil.IsArray(value) then
+		for i, v in ipairs(value) do
+			local clean = TableUtil.Sanitize(v, here .. "." .. i, found, visiting)
+			if clean ~= nil then
+				table.insert(out, clean)
+			end
+		end
+	else
+		for k, v in pairs(value) do
+			local key = k
+			if type(k) ~= "string" then
+				table.insert(found, here .. " (non-string key " .. tostring(k) .. ")")
+				key = tostring(k)
+			end
+			local clean = TableUtil.Sanitize(v, here .. "." .. tostring(k), found, visiting)
+			if clean ~= nil then
+				out[key] = clean
+			end
+		end
+	end
+	visiting[value] = nil
+	return out, found
+end
+
+--[[
+	Puts the template's default back wherever a saved value has the wrong
+	type (text where a number belongs, a number where a table belongs...).
+	A template value of `false` means "optional, any type" and is skipped.
+	Recurses into nested dictionaries. Returns the list of repaired paths.
+]]
+function TableUtil.RepairTypes(target: { [any]: any }, template: { [any]: any }, path: string?, repaired: { string }?): { string }
+	local fixed = repaired or {}
+	local here = path or "root"
+	for k, templateValue in pairs(template) do
+		local current = target[k]
+		local at = here .. "." .. tostring(k)
+		if current ~= nil and templateValue ~= false and type(current) ~= type(templateValue) then
+			target[k] = TableUtil.DeepCopy(templateValue)
+			table.insert(fixed, at)
+		elseif type(current) == "table" and type(templateValue) == "table" and not TableUtil.IsArray(templateValue) then
+			TableUtil.RepairTypes(current, templateValue, at, fixed)
+		end
+	end
+	return fixed
+end
+
+--[[
+	Checkpoint / Rollback: undo every change made to a table tree, in place.
+	A checkpoint remembers the contents of every table reachable from `root`.
+	Rollback puts those contents back into the SAME table objects, so code
+	holding a reference to any of them still sees the right values; tables
+	added after the checkpoint are simply dropped.
+]]
+function TableUtil.Checkpoint(root: { [any]: any }): { [any]: any }
+	local saved = {}
+	local stack, n = { root }, 1
+	while n > 0 do
+		local t = stack[n]
+		stack[n] = nil
+		n -= 1
+		if not saved[t] then
+			saved[t] = table.clone(t)
+			for _, v in next, t do
+				if type(v) == "table" and not saved[v] then
+					n += 1
+					stack[n] = v
+				end
+			end
+		end
+	end
+	return saved
+end
+
+function TableUtil.Rollback(checkpoint: { [any]: any })
+	for t, contents in pairs(checkpoint) do
+		table.clear(t)
+		for k, v in next, contents do
+			t[k] = v
+		end
+	end
 end
 
 return TableUtil

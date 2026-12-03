@@ -8,6 +8,8 @@
 	  • drive: the equipped car, or the life's own car;
 	  • garden: the equipped pet; inside: the equipped centrepiece;
 	  • inside: "Rest at home" (sofa) and "Have a family dinner" (table) spots.
+	With Privacy → "My life stats" set to Nobody, the house doesn't show the
+	life (always the family home and only the equipped cosmetics).
 
 	Homes.SpecFor(player, data) -> spec (with spec.Key to detect changes)
 	Homes.Build(plotModel, spec) -> house model
@@ -64,7 +66,11 @@ local function activeLife(data)
 end
 
 function Homes.SpecFor(player: Player, data)
-	local life = activeLife(data)
+	-- Everyone in the server sees your house. With "My life stats" set to
+	-- Nobody it doesn't show your life (no mansion or sports car): it's the
+	-- family home, with only the cosmetics you've equipped.
+	local private = type(data.Privacy) == "table" and data.Privacy.ShareStats == "Nobody"
+	local life = if private then nil else activeLife(data)
 	local equipped = data.Inventory and data.Inventory.Equipped or {}
 	local tier
 	if not life or life.Age < 19 then
@@ -98,9 +104,10 @@ function Homes.SpecFor(player: Player, data)
 		Pet = pet and pet.Icon or nil,
 		Furniture = furniture and furniture.Icon or nil,
 		Owner = player.DisplayName or player.Name,
-		LifeName = life and life.Name or nil,
 	}
-	spec.Key = table.concat({ spec.Tier, spec.Style, car and (car.Shape .. car.Color) or "-", spec.Pet or "-", spec.Furniture or "-", spec.Owner, spec.LifeName or "-" }, "|")
+	-- Server-side only (PlotService compares it); never put on the model,
+	-- which every client can read.
+	spec.Key = table.concat({ spec.Tier, spec.Style, car and (car.Shape .. car.Color) or "-", spec.Pet or "-", spec.Furniture or "-", spec.Owner }, "|")
 	return spec
 end
 
@@ -134,7 +141,7 @@ function Homes.Build(plot: Model, spec)
 	Homes.Clear(plot)
 	local base = plot:FindFirstChild("Base") :: BasePart
 	local house = B.Model(plot, "House")
-	house:SetAttribute("Key", spec.Key)
+	house:SetAttribute("Style", spec.Style)
 	local tier = Homes.Tiers[spec.Tier] or Homes.Tiers.Family
 	local style = Homes.Styles[spec.Style] or Homes.Styles.Default
 	-- The plot's Base faces the street (-Z). The house sits at the back left,

@@ -95,7 +95,9 @@ local function renderList(column, width: number)
 			end)
 		end
 	end
-	if result.You == nil and scope == "Global" and #result.Entries > 0 then
+	if result.Hidden and scope == "Global" then
+		Create.Label({ Name = "HiddenNote", Text = "You're hidden from global boards (Settings → Privacy → My life stats).", TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999, Parent = list })
+	elseif result.You == nil and scope == "Global" and #result.Entries > 0 then
 		Create.Label({ Text = "You're not in the top " .. #result.Entries .. " yet. Keep living!", TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999, Parent = list })
 	end
 end

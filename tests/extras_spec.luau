@@ -306,6 +306,10 @@ return function(H)
 		server.spawnCharacter(alice, V3(0, 3, 0))
 		eq(select(2, Stars.Collect(alice, "Star_Pier")), "TooFar")
 		server.spawnCharacter(alice, pier.Position)
+		eq(select(2, Stars.Collect(alice, "Star_Pier")), "Locked", "the Harbour opens in the Teen stage")
+		DS.Update(alice, function(d)
+			d.Slots.Slot1.Stage = 2
+		end)
 		local coins = data(alice).Coins
 		local okStar, result = Stars.Collect(alice, "Star_Pier")
 		eq(okStar, true)
@@ -318,6 +322,32 @@ return function(H)
 		ok(data(alice).Achievements.S_Lighthouse, "Keeper of the Light")
 		ok(data(alice).Achievements.FirstStar, "Shooting Star")
 		eq(select(2, server.remote("CollectStar").OnServerInvoke(alice, "Not A Star!")), "BadArgs")
+		DS.Update(alice, function(d)
+			d.Slots.Slot1.Stage = 1
+		end)
+	end)
+
+	test("Teleporting between stars doesn't collect them (the trip has to be possible)", function()
+		local Travel = server.require("ServerScriptService.Server.Lib.TravelCheck")
+		local arch, hall = Stars.Part("Star_Arch"), Stars.Part("Star_HallOfLives")
+		local goal = Stars.Part("Star_Goal")
+		server.spawnCharacter(alice, arch.Position)
+		ok((Stars.Collect(alice, "Star_Arch")), "first star")
+		-- Moved (not respawned) straight to the school, 150+ studs away, at once.
+		alice.Character:PivotTo(H.Datatypes.CFrame.new(goal.Position))
+		eq(select(2, Stars.Collect(alice, "Star_Goal")), "TooFast", "too far to have walked there")
+		eq(data(alice).Collectibles.Star_Goal, nil, "not collected")
+		-- Near the last one is fine; a believable trip is fine.
+		alice.Character:PivotTo(H.Datatypes.CFrame.new(hall.Position))
+		local near = (hall.Position - arch.Position).Magnitude <= Travel.Grace
+		if near then
+			ok((Stars.Collect(alice, "Star_HallOfLives")), "a star close by")
+		end
+		-- As if they had walked there: the last checked spot was a minute ago.
+		WS._travel.Last[alice].Time -= 60
+		alice.Character:PivotTo(H.Datatypes.CFrame.new(goal.Position))
+		local okTrip, why = Stars.Collect(alice, "Star_Goal")
+		ok(okTrip, "after a believable trip: " .. tostring(why))
 	end)
 
 	test("Rebirth: Legacy perks unlock with completed lives and give the new life a head start", function()

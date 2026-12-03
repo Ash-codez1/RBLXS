@@ -1,6 +1,6 @@
 --[[
 	Format  (ReplicatedStorage.Shared.Util.Format)
-	Display formatting for numbers and money. Pure functions.
+	Display formatting for numbers, money and story text. Pure functions.
 ]]
 
 local Format = {}
@@ -33,6 +33,15 @@ function Format.Signed(n: number): string
 	local rounded = math.floor(math.abs(n) * 10 + 0.5) / 10
 	local text = if rounded % 1 == 0 then tostring(math.floor(rounded)) else ("%.1f"):format(rounded)
 	return (if n < 0 then "-" else "+") .. text
+end
+
+-- Puts a player-chosen name into "{name}" in a story line. The name is
+-- inserted exactly as typed: a "%" in it ("100%") is never read as a
+-- pattern code, unlike a plain gsub replacement string.
+function Format.Personalise(text: string, name: string): string
+	return (text:gsub("{name}", function()
+		return name
+	end))
 end
 
 return Format

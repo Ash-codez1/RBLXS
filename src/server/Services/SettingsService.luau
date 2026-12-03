@@ -31,6 +31,7 @@ SettingsService.PrivacySchema = {
 	ShareStats = { Kind = "OneOf", Options = SHARE_OPTIONS },
 	ShareReveals = { Kind = "OneOf", Options = SHARE_OPTIONS },
 	ShareHistory = { Kind = "OneOf", Options = SHARE_OPTIONS },
+	Requests = { Kind = "OneOf", Options = SHARE_OPTIONS }, -- trade requests and circle invites
 }
 
 local function applyPartial(player: Player, field: string, input: any, schema)
@@ -49,7 +50,8 @@ local function applyPartial(player: Player, field: string, input: any, schema)
 	return true, clean
 end
 
--- Used by multiplayer systems (Phase 6) before revealing someone's stats.
+-- Used by multiplayer systems before revealing someone's stats, and before
+-- passing on a trade request or circle invite (field "Requests").
 -- relation: "Self" | "Friend" | "Stranger"
 function SettingsService.CanView(owner: Player, field: string, relation: string): boolean
 	if relation == "Self" then

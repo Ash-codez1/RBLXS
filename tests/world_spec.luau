@@ -312,11 +312,81 @@ return function(H)
 			d.Coins = 5000
 		end)
 		ok((Shop.Buy(player, "House_Cabin")), "buy a house style")
-		task.wait(0.1)
-		ok(plot.House:GetAttribute("Key"):find("House_Cabin", 1, true), "the house uses the equipped style")
+		task.wait(PlotService.MinRebuildSeconds + 0.1)
+		eq(plot.House:GetAttribute("Style"), "House_Cabin", "the house uses the equipped style")
 		ok((Shop.Buy(player, "Car_Super")), "buy a supercar")
-		task.wait(0.1)
+		task.wait(PlotService.MinRebuildSeconds + 0.1)
 		ok(plot.House:FindFirstChild("Car"), "car on the drive")
+	end)
+
+	test("Houses never carry the life's name, and show nothing of a private life", function()
+		local plot = PlotService.PlotOf(player)
+		setLife(function(l)
+			l.Name = "Zanzibar Quill"
+			l.Assets.Mansion = true
+			l.Assets.SportsCar = true
+		end)
+		PlotService.Refresh(player)
+		eq(plot.House.Home:GetAttribute("Tier"), "Mansion")
+		local function mentions(text)
+			local found = {}
+			for _, d in ipairs(plot:GetDescendants()) do
+				for key, value in pairs(d:GetAttributes()) do
+					if type(value) == "string" and value:find(text, 1, true) then
+						table.insert(found, d.Name .. "@" .. key)
+					end
+				end
+				local okText, shown = pcall(function()
+					return d.Text
+				end)
+				if okText and type(shown) == "string" and shown:find(text, 1, true) then
+					table.insert(found, d.Name .. ".Text")
+				end
+			end
+			return found
+		end
+		eq(#mentions("Zanzibar"), 0, "the life's name isn't on the house (every client can read it)")
+		eq(plot.House:GetAttribute("Key"), nil)
+		DS.Update(player, function(d)
+			d.Privacy.ShareStats = "Nobody"
+		end)
+		task.wait(PlotService.MinRebuildSeconds + 0.1)
+		PlotService.Refresh(player)
+		eq(plot.House.Home:GetAttribute("Tier"), "Family", "a private life's mansion isn't shown")
+		eq(plot.House:GetAttribute("Style"), "House_Cabin", "cosmetics still are")
+		ok(plot.House:FindFirstChild("Car"), "the equipped car too")
+		DS.Update(player, function(d)
+			d.Privacy.ShareStats = "Friends"
+		end)
+		PlotService.Refresh(player)
+		eq(plot.House.Home:GetAttribute("Tier"), "Mansion", "shown again")
+		setLife(function(l)
+			l.Assets.Mansion = nil
+			l.Assets.SportsCar = nil
+		end)
+	end)
+
+	test("Quick equip changes are merged into one rebuild", function()
+		local plot = PlotService.PlotOf(player)
+		PlotService.Refresh(player) -- up to date before counting
+		local Homes = server.require("ServerScriptService.Server.World.Homes")
+		local build = Homes.Build
+		local rebuilds = 0
+		Homes.Build = function(...)
+			rebuilds += 1
+			return build(...)
+		end
+		ok((Shop.Unequip(player, "Car")), "a change right after the last rebuild")
+		for _ = 1, 3 do
+			Shop.Equip(player, "Car_Super")
+			Shop.Unequip(player, "Car")
+		end
+		Shop.Equip(player, "Car_Super")
+		eq(rebuilds, 0, "nothing rebuilt straight away")
+		task.wait(PlotService.MinRebuildSeconds + 0.2)
+		Homes.Build = build
+		ok(rebuilds <= 1, ("%d rebuild(s) for 8 quick changes"):format(rebuilds))
+		ok(plot.House:FindFirstChild("Car"), "ends with the car on the drive")
 	end)
 
 	test("Home spots work only in your own home", function()

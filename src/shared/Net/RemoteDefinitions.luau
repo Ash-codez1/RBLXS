@@ -13,6 +13,8 @@ return {
 	Events = {
 		-- Data replication (S->C): full sanitized snapshot of the player's own profile.
 		DataSnapshot = {},
+		-- Loading screen status while the server waits for a save (S->C): text
+		LoadStatus = {},
 		-- Notifications / toasts (S->C): { Title, Text, Kind }
 		Notify = {},
 		-- Generic gameplay signals (S->C) other systems push, e.g. "LifeReveal", "StageChanged".

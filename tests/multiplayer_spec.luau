@@ -159,8 +159,7 @@ return function(H)
 
 	section("Group events: voting, shared fate, independent lives")
 	local function startForced(id)
-		local circle = Party.PartyOf(ana)
-		circle.LastEventAt = -math.huge
+		Party._clearCooldowns()
 		return Party.StartEvent(ana, id)
 	end
 
@@ -282,7 +281,7 @@ return function(H)
 		DS.Update(ben, function(d)
 			d.Slots.Slot1.Completed = true
 		end)
-		Party.PartyOf(ana).LastEventAt = -math.huge
+		Party._clearCooldowns()
 		local _, reason = Party.StartEvent(ana)
 		DS.Update(ben, function(d)
 			d.Slots.Slot1.Completed = false
@@ -329,7 +328,7 @@ return function(H)
 		DS.Update(ben, function(d)
 			d.Privacy.ShareReveals = "Nobody"
 		end)
-		Party.PartyOf(ana).LastRevealAt = -math.huge
+		Party._clearCooldowns()
 		Party.StartReveal(ana)
 		local payload = last("GroupReveal", ana)
 		for _, c in ipairs(payload.Cards) do

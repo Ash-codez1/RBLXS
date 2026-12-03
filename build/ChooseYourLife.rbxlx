@@ -40,18 +40,25 @@
 local Config = {}
 
 Config.GameName = "CHOOSE YOUR LIFE"
-Config.Version = "0.9.0"
+Config.Version = "0.10.0"
 -- Shown in Help → "Something not working?". Edit to point players to you.
 Config.Support = "Found a bug or need help? Message the game's creator on Roblox (their profile is on this game's page) and include the version number below. To report another player, open the Roblox menu (☰ or Esc) and choose Report."
 
 -- ===== Data =====
 Config.DataStoreName = "ChooseYourLife_PlayerData_v1"
 Config.DataKeyPrefix = "Player_"
-Config.AutosaveInterval = 60 -- seconds between automatic saves
-Config.SessionLockExpiry = 30 * 60 -- a lock older than this is treated as abandoned (server crash)
-Config.LoadRetries = 5
+Config.TradeStoreName = "ChooseYourLife_Trades_v1" -- one record per trade: Committed or Cancelled (Lib/TradeLedger)
+Config.AutosaveInterval = 60 -- seconds between automatic saves (each one also refreshes the session lock)
+-- A lock not refreshed for this long is treated as abandoned (its server crashed).
+-- Live servers refresh it every autosave, so this only matters after a crash.
+Config.SessionLockExpiry = 5 * 60
+Config.LockRetryDelay = 5 -- seconds between checks while waiting for another server to finish saving
+Config.LoadRetries = 5 -- attempts when DataStores return errors
 Config.LoadRetryDelay = 6 -- seconds; multiplied by attempt number
 Config.SaveRetries = 4
+Config.ReleaseRetries = 8 -- extra attempts (in the background) when a player's final save fails
+Config.ReleaseRetryDelay = 20 -- seconds between those attempts
+Config.MaxSaveSize = 4_000_000 -- characters; Roblox's limit per key is 4,194,304
 Config.MaxLifeHistory = 30 -- completed-life summaries kept per player
 Config.MaxStoryEntries = 120 -- story log entries kept in the active life
 Config.MaxProcessedReceipts = 50 -- dev-product receipts remembered to block duplicates
@@ -976,11 +983,14 @@ return Collectibles
 	├─ Challenges         daily + weekly challenge progress
 	├─ Lifetime           totals across every life (for profiles + leaderboards)
 	├─ Settings           client preferences (validated on the server)
-	├─ Privacy            what friends may see in comparisons
+	├─ Privacy            what others may see, and who may send you requests
 	├─ Tutorial           onboarding progress
 	├─ BadgesAwarded      Roblox badges already awarded
+	├─ Cooldowns          per-player cooldowns that must survive server hops
 	├─ TradeLog           recent cosmetic trades (for support)
-	├─ ProcessedTrades    recent trade ids (duplicate guard)
+	├─ PendingTrades      trades saved but not finished yet (TradeService
+	│                     finishes or cancels them on the next join)
+	├─ ProcessedTrades    recent trade ids (a trade is applied at most once)
 	└─ ProcessedReceipts  recent developer-product receipt ids (duplicate guard)
 ]]
 
@@ -1013,6 +1023,7 @@ DataTemplate.DefaultPrivacy = {
 	ShareStats = "Friends", -- "Everyone" | "Friends" | "Nobody"
 	ShareReveals = "Friends",
 	ShareHistory = "Friends",
+	Requests = "Everyone", -- who may send you trade requests and circle invites
 }
 
 local profileTemplate = {
@@ -1063,8 +1074,10 @@ local profileTemplate = {
 		NPCsTalked = {}, -- { [npcId] = true }
 		DistrictsVisited = {}, -- { [districtId] = true }
 	},
+	Cooldowns = { GroupEvent = 0 }, -- os.time() of the last group event you took part in
 	TradeLog = {}, -- recent trades { Id, With, Gave, Got, Time } (capped)
-	ProcessedTrades = {}, -- recent trade ids (duplicate guard)
+	PendingTrades = {}, -- { [tradeId] = { With, WithName, Gives, Gets, Time } } see TradeService
+	ProcessedTrades = {}, -- recent trade ids (a trade is applied at most once)
 	Settings = DataTemplate.DefaultSettings,
 	Privacy = DataTemplate.DefaultPrivacy,
 	Tutorial = { Completed = false, Step = 0 },
@@ -1177,7 +1190,10 @@ DataTemplate.Migrations = {
 	Brings any loaded profile up to date:
 	  1. run migrations from its version to CurrentVersion
 	  2. fill any keys added to the template since it was saved
-	Returns the profile (mutated in place) or nil + reason if unusable.
+	  3. repair values of the wrong type (back to their defaults) and make
+	     sure Coins is a whole, non-negative number
+	Returns the profile (mutated in place), nil, repairedPaths
+	or nil + reason if unusable.
 ]]
 function DataTemplate.Upgrade(profile: any)
 	if type(profile) ~= "table" then
@@ -1197,13 +1213,19 @@ function DataTemplate.Upgrade(profile: any)
 		version += 1
 		profile.Version = version
 	end
+	local repaired = TableUtil.RepairTypes(profile, profileTemplate)
 	TableUtil.Reconcile(profile, profileTemplate)
+	if profile.Coins < 0 or profile.Coins % 1 ~= 0 then
+		table.insert(repaired, "root.Coins (" .. tostring(profile.Coins) .. ")")
+		profile.Coins = math.max(0, math.floor(profile.Coins))
+	end
 
 	-- Reconcile active lives too, so lives saved before new fields existed keep working.
 	local lifeTemplate = DataTemplate.NewLife("", 0)
 	for _, slotId in ipairs(DataTemplate.SlotIds) do
 		local life = profile.Slots[slotId]
 		if type(life) == "table" then
+			TableUtil.RepairTypes(life, lifeTemplate, "root.Slots." .. slotId, repaired)
 			TableUtil.Reconcile(life, lifeTemplate)
 		elseif life ~= false then
 			profile.Slots[slotId] = false
@@ -1212,7 +1234,7 @@ function DataTemplate.Upgrade(profile: any)
 	if profile.Slots[profile.ActiveSlot] == nil then
 		profile.ActiveSlot = DataTemplate.SlotIds[1]
 	end
-	return profile
+	return profile, nil, repaired
 end
 
 return DataTemplate
@@ -1230,6 +1252,9 @@ return DataTemplate
 ]]
 
 local Leaderboards = {}
+
+-- OrderedDataStore name prefix: one store per board ("CYL_LB_LivesCompleted", …).
+Leaderboards.StorePrefix = "CYL_LB_"
 
 local function count(set): number
 	local n = 0
@@ -2530,6 +2555,8 @@ return {
 	Events = {
 		-- Data replication (S->C): full sanitized snapshot of the player's own profile.
 		DataSnapshot = {},
+		-- Loading screen status while the server waits for a save (S->C): text
+		LoadStatus = {},
 		-- Notifications / toasts (S->C): { Title, Text, Kind }
 		Notify = {},
 		-- Generic gameplay signals (S->C) other systems push, e.g. "LifeReveal", "StageChanged".
@@ -2948,7 +2975,7 @@ return Endings
             <string name="Name">Format</string>
             <string name="Source"><![CDATA[--[[
 	Format  (ReplicatedStorage.Shared.Util.Format)
-	Display formatting for numbers and money. Pure functions.
+	Display formatting for numbers, money and story text. Pure functions.
 ]]
 
 local Format = {}
@@ -2981,6 +3008,15 @@ function Format.Signed(n: number): string
 	local rounded = math.floor(math.abs(n) * 10 + 0.5) / 10
 	local text = if rounded % 1 == 0 then tostring(math.floor(rounded)) else ("%.1f"):format(rounded)
 	return (if n < 0 then "-" else "+") .. text
+end
+
+-- Puts a player-chosen name into "{name}" in a story line. The name is
+-- inserted exactly as typed: a "%" in it ("100%") is never read as a
+-- pattern code, unlike a plain gsub replacement string.
+function Format.Personalise(text: string, name: string): string
+	return (text:gsub("{name}", function()
+		return name
+	end))
 end
 
 return Format
@@ -3868,7 +3904,12 @@ function TableUtil.IsSerializable(value: any, path: string?): (boolean, string?)
 			return false, here .. " (non-finite number)"
 		end
 		return true
-	elseif kind == "string" or kind == "boolean" or kind == "nil" then
+	elseif kind == "string" then
+		if utf8.len(value) == nil then
+			return false, here .. " (invalid text)"
+		end
+		return true
+	elseif kind == "boolean" or kind == "nil" then
 		return true
 	elseif kind ~= "table" then
 		return false, here .. " (" .. kind .. ")"
@@ -3889,6 +3930,127 @@ function TableUtil.IsSerializable(value: any, path: string?): (boolean, string?)
 		end
 	end
 	return true
+end
+
+--[[
+	Returns a copy of `value` that a DataStore can save, plus a list of what
+	had to be fixed (empty when nothing was wrong). Used just before saving
+	so one bad value can never stop a player's whole save:
+	  • NaN and ±inf become 0
+	  • functions, Instances and other userdata are dropped
+	  • invalid UTF-8 text has its bad bytes replaced with "?"
+	  • dictionaries' non-string keys become strings; holes are closed in arrays
+	  • metatables are ignored and reference cycles are cut
+]]
+function TableUtil.Sanitize(value: any, path: string?, problems: { string }?, seen: { [any]: boolean }?): (any, { string })
+	local found = problems or {}
+	local visiting = seen or {}
+	local here = path or "root"
+	local kind = type(value)
+	if kind == "number" then
+		if value ~= value or value == math.huge or value == -math.huge then
+			table.insert(found, here .. " (non-finite number)")
+			return 0, found
+		end
+		return value, found
+	elseif kind == "string" then
+		if utf8.len(value) == nil then
+			table.insert(found, here .. " (invalid text)")
+			return (value:gsub("[\128-\255]", "?")), found
+		end
+		return value, found
+	elseif kind == "boolean" or kind == "nil" then
+		return value, found
+	elseif kind ~= "table" then
+		table.insert(found, here .. " (" .. kind .. ")")
+		return nil, found
+	end
+	if visiting[value] then
+		table.insert(found, here .. " (cycle)")
+		return nil, found
+	end
+	visiting[value] = true
+	local out = {}
+	if TableUtil.IsArray(value) then
+		for i, v in ipairs(value) do
+			local clean = TableUtil.Sanitize(v, here .. "." .. i, found, visiting)
+			if clean ~= nil then
+				table.insert(out, clean)
+			end
+		end
+	else
+		for k, v in pairs(value) do
+			local key = k
+			if type(k) ~= "string" then
+				table.insert(found, here .. " (non-string key " .. tostring(k) .. ")")
+				key = tostring(k)
+			end
+			local clean = TableUtil.Sanitize(v, here .. "." .. tostring(k), found, visiting)
+			if clean ~= nil then
+				out[key] = clean
+			end
+		end
+	end
+	visiting[value] = nil
+	return out, found
+end
+
+--[[
+	Puts the template's default back wherever a saved value has the wrong
+	type (text where a number belongs, a number where a table belongs...).
+	A template value of `false` means "optional, any type" and is skipped.
+	Recurses into nested dictionaries. Returns the list of repaired paths.
+]]
+function TableUtil.RepairTypes(target: { [any]: any }, template: { [any]: any }, path: string?, repaired: { string }?): { string }
+	local fixed = repaired or {}
+	local here = path or "root"
+	for k, templateValue in pairs(template) do
+		local current = target[k]
+		local at = here .. "." .. tostring(k)
+		if current ~= nil and templateValue ~= false and type(current) ~= type(templateValue) then
+			target[k] = TableUtil.DeepCopy(templateValue)
+			table.insert(fixed, at)
+		elseif type(current) == "table" and type(templateValue) == "table" and not TableUtil.IsArray(templateValue) then
+			TableUtil.RepairTypes(current, templateValue, at, fixed)
+		end
+	end
+	return fixed
+end
+
+--[[
+	Checkpoint / Rollback: undo every change made to a table tree, in place.
+	A checkpoint remembers the contents of every table reachable from `root`.
+	Rollback puts those contents back into the SAME table objects, so code
+	holding a reference to any of them still sees the right values; tables
+	added after the checkpoint are simply dropped.
+]]
+function TableUtil.Checkpoint(root: { [any]: any }): { [any]: any }
+	local saved = {}
+	local stack, n = { root }, 1
+	while n > 0 do
+		local t = stack[n]
+		stack[n] = nil
+		n -= 1
+		if not saved[t] then
+			saved[t] = table.clone(t)
+			for _, v in next, t do
+				if type(v) == "table" and not saved[v] then
+					n += 1
+					stack[n] = v
+				end
+			end
+		end
+	end
+	return saved
+end
+
+function TableUtil.Rollback(checkpoint: { [any]: any })
+	for t, contents in pairs(checkpoint) do
+		table.clear(t)
+		for k, v in next, contents do
+			t[k] = v
+		end
+	end
 end
 
 return TableUtil
@@ -7655,7 +7817,7 @@ local function personalise(text: string?, life): string?
 	if not text then
 		return nil
 	end
-	return (text:gsub("{name}", life.Name))
+	return Format.Personalise(text, life.Name)
 end
 
 function Consequences.NetWorth(life): number
@@ -8160,6 +8322,83 @@ return Consequences
         </Item>
         <Item class="ModuleScript" referent="58">
           <Properties>
+            <string name="Name">DataErasure</string>
+            <string name="Source"><![CDATA[--[[
+	DataErasure  (ServerScriptService.Server.Lib.DataErasure)
+	Deletes what this game stores about one player. Use it when Roblox sends
+	you a "Right to be forgotten" request (it gives you the user id).
+
+	From the Studio command bar, with the published place open and
+	Game Settings → Security → Enable Studio Access to API Services on:
+
+	  require(game.ServerScriptService.Server.Lib.DataErasure).Erase(123456789)
+
+	What it removes, and prints:
+	  1. the player's save (every life, Coins, items, settings, achievements,
+	     history, trades);
+	  2. their entry on every global leaderboard.
+	The trade ledger holds no player ids (Lib/TradeLedger), so there's
+	nothing of theirs in it to remove.
+	If they happen to be playing, their server can't write the save back: it
+	no longer holds the lock, so it asks them to rejoin instead.
+	Not covered: other players' own trade logs keep the display name of the
+	person they traded with (their last 20 trades), as those belong to the
+	other players' saves.
+]]
+
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local Leaderboards = require(Shared.Data.Leaderboards)
+
+local DataErasure = {}
+
+--[[
+	Returns { Removed = { "store/key", … }, Errors = { "store/key: error", … } }.
+	`service` replaces DataStoreService (tests).
+]]
+function DataErasure.Erase(userId: number, service: any?)
+	assert(type(userId) == "number" and userId > 0 and userId % 1 == 0, "DataErasure.Erase(userId): userId must be a Roblox user id")
+	local stores = service or DataStoreService
+	local report = { Removed = {}, Errors = {} }
+	local function remove(label: string, fn: () -> ())
+		local ok, err = pcall(fn)
+		if ok then
+			table.insert(report.Removed, label)
+		else
+			table.insert(report.Errors, label .. ": " .. tostring(err))
+		end
+	end
+
+	-- 1. The save itself.
+	local key = Config.DataKeyPrefix .. userId
+	remove(Config.DataStoreName .. "/" .. key, function()
+		stores:GetDataStore(Config.DataStoreName):RemoveAsync(key)
+	end)
+
+	-- 2. Leaderboards.
+	for _, board in ipairs(Leaderboards.List) do
+		local name = Leaderboards.StorePrefix .. board.Id
+		remove(name .. "/" .. userId, function()
+			stores:GetOrderedDataStore(name):RemoveAsync(tostring(userId))
+		end)
+	end
+
+	print(("[DataErasure] User %d: removed %d entries, %d errors."):format(userId, #report.Removed, #report.Errors))
+	for _, problem in ipairs(report.Errors) do
+		warn("[DataErasure] " .. problem)
+	end
+	return report
+end
+
+return DataErasure
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="59">
+          <Properties>
             <string name="Name">MockDataStore</string>
             <string name="Source"><![CDATA[--[[
 	MockDataStore  (ServerScriptService.Server.Lib.MockDataStore)
@@ -8167,10 +8406,32 @@ return Consequences
 	DataService uses it automatically when DataStores are unavailable
 	(Studio with "Enable Studio Access to API Services" off, or unit tests).
 	Data is lost when the server stops.
+
+	It follows the same rules as real DataStores, so a save that would fail
+	on Roblox fails here too:
+	  • keys are 1–50 characters
+	  • values must be storable: finite numbers, valid UTF-8 text, and tables
+	    that are either arrays (1..n with no holes) or dictionaries with
+	    string keys; no functions, Instances, Vector3s or metatables
+	  • the JSON-encoded value is at most 4,194,304 characters
+	  • UpdateAsync runs its transform without yielding between the read and
+	    the write, like the real thing; returning nil cancels the write
+
+	For tests: set `Latency` (seconds, or a function(method, key) -> seconds)
+	to make calls slow, `Fail` to a function(method, key) -> errorMessage?
+	to make calls fail, and `RerunTransforms = true` to run every UpdateAsync
+	transform twice (Roblox re-runs a transform when two servers write the
+	same key at once, so transforms must give the same answer every time).
 ]]
+
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TableUtil = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Util"):WaitForChild("TableUtil"))
 
 local MockDataStore = {}
 MockDataStore.__index = MockDataStore
+MockDataStore.MaxValueSize = 4_194_304
+MockDataStore.MaxKeyLength = 50
 
 local function deepCopy(v)
 	if type(v) ~= "table" then
@@ -8184,26 +8445,66 @@ local function deepCopy(v)
 end
 
 function MockDataStore.new()
-	return setmetatable({ _data = {} }, MockDataStore)
+	return setmetatable({ _data = {}, Latency = 0, Fail = nil, Writes = 0, RerunTransforms = false }, MockDataStore)
+end
+
+local function checkValue(value: any)
+	local storable, problem = TableUtil.IsSerializable(value)
+	if not storable then
+		error("104: Cannot store " .. tostring(problem) .. " in data store.", 0)
+	end
+	local encoded, json = pcall(HttpService.JSONEncode, HttpService, value)
+	if encoded and type(json) == "string" and #json > MockDataStore.MaxValueSize then
+		error(("105: Serialized value exceeds 4MB limit (%d characters)."):format(#json), 0)
+	end
+end
+
+function MockDataStore:_begin(method: string, key: any)
+	if type(key) ~= "string" or #key == 0 then
+		error("101: Key name can't be empty.", 0)
+	elseif #key > MockDataStore.MaxKeyLength then
+		error("102: Key name exceeds the 50 character limit.", 0)
+	end
+	local latency = if type(self.Latency) == "function" then self.Latency(method, key) else self.Latency
+	if latency and latency > 0 then
+		task.wait(latency)
+	end
+	if self.Fail then
+		local message = self.Fail(method, key)
+		if message then
+			error(message, 0)
+		end
+	end
 end
 
 function MockDataStore:GetAsync(key: string)
+	self:_begin("GetAsync", key)
 	return deepCopy(self._data[key])
 end
 
 function MockDataStore:SetAsync(key: string, value: any)
+	self:_begin("SetAsync", key)
+	checkValue(value)
 	self._data[key] = deepCopy(value)
+	self.Writes += 1
 end
 
 function MockDataStore:UpdateAsync(key: string, transform: (any) -> any)
+	self:_begin("UpdateAsync", key)
+	if self.RerunTransforms then
+		transform(deepCopy(self._data[key])) -- a run whose result Roblox would throw away
+	end
 	local result = transform(deepCopy(self._data[key]))
 	if result ~= nil then
+		checkValue(result)
 		self._data[key] = deepCopy(result)
+		self.Writes += 1
 	end
 	return deepCopy(result)
 end
 
 function MockDataStore:RemoveAsync(key: string)
+	self:_begin("RemoveAsync", key)
 	local old = self._data[key]
 	self._data[key] = nil
 	return old
@@ -8213,7 +8514,7 @@ return MockDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">MockOrderedDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8274,7 +8575,7 @@ return MockOrderedDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">RandomEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -8346,7 +8647,83 @@ return RandomEvents
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
+          <Properties>
+            <string name="Name">RequestGuard</string>
+            <string name="Source"><![CDATA[--[[
+	RequestGuard  (ServerScriptService.Server.Lib.RequestGuard)
+	Stops one player from flooding another with requests (circle invites,
+	trade requests). One guard per kind of request:
+
+	  local guard = RequestGuard.new()
+	  local ok, reason, seconds = guard:Check(from, to)   -- before sending
+	  guard:Declined(from, to)   -- they said no, or let it expire
+	  guard:Accepted(from, to)   -- they said yes: the slate is wiped
+
+	• After a decline (or an ignored request) the same sender has to wait
+	  before asking that player again: Base seconds, then twice as long for
+	  every further decline, up to Max. Accepting resets it.
+	• Remembered by user id, so leaving and rejoining doesn't reset it.
+	• Entries are forgotten once they've been quiet for a while, so memory
+	  stays small on long-running servers.
+	The receiver's own "Requests" privacy choice is checked by the caller
+	(SettingsService.CanView(target, "Requests", relation)).
+]]
+
+local RequestGuard = {}
+RequestGuard.__index = RequestGuard
+
+RequestGuard.Base = 20 -- seconds after the first decline
+RequestGuard.Max = 600 -- longest wait (10 minutes)
+
+-- `clock` (seconds) can be swapped in tests; defaults to os.clock.
+function RequestGuard.new(clock: (() -> number)?)
+	return setmetatable({ Blocks = {}, Clock = clock or os.clock }, RequestGuard)
+end
+
+local function key(from: Player, to: Player): string
+	return from.UserId .. ">" .. to.UserId
+end
+
+-- ok, "TooSoon", seconds left
+function RequestGuard:Check(from: Player, to: Player): (boolean, string?, number?)
+	local block = self.Blocks[key(from, to)]
+	if block then
+		local left = block.Until - self.Clock()
+		if left > 0 then
+			return false, "TooSoon", math.ceil(left)
+		end
+	end
+	return true, nil, nil
+end
+
+function RequestGuard:Declined(from: Player, to: Player)
+	local k = key(from, to)
+	local block = self.Blocks[k] or { Declines = 0, Until = 0 }
+	block.Declines += 1
+	block.Until = self.Clock() + math.min(RequestGuard.Max, RequestGuard.Base * 2 ^ (block.Declines - 1))
+	self.Blocks[k] = block
+end
+
+function RequestGuard:Accepted(from: Player, to: Player)
+	self.Blocks[key(from, to)] = nil
+end
+
+-- Forgets blocks that ran out long enough ago (call now and then).
+function RequestGuard:Prune()
+	local now = self.Clock()
+	for k, block in pairs(self.Blocks) do
+		if now - block.Until > RequestGuard.Max then
+			self.Blocks[k] = nil
+		end
+	end
+end
+
+return RequestGuard
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">Reveal</string>
             <string name="Source"><![CDATA[--[[
@@ -8376,6 +8753,7 @@ local Endings = require(Shared.Util.Endings)
 local Budget = require(Shared.Util.Budget)
 local People = require(Shared.Util.People)
 local StatMath = require(Shared.Util.StatMath)
+local Format = require(Shared.Util.Format)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 local LifeStages = require(Shared.Data.LifeStages)
 local Careers = require(Shared.Data.Careers)
@@ -8674,7 +9052,7 @@ function Reveal.Final(life, nextId: number)
 	return {
 		Id = nextId,
 		Name = life.Name,
-		Ending = { Id = ending.Id, Title = ending.Title, Icon = ending.Icon, Line = (ending.Line:gsub("{name}", life.Name)) },
+		Ending = { Id = ending.Id, Title = ending.Title, Icon = ending.Icon, Line = Format.Personalise(ending.Line, life.Name) },
 		Age = life.Age,
 		CompletedAt = os.time(),
 		NetWorth = math.floor(ctx.NetWorth),
@@ -8739,7 +9117,7 @@ return Reveal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">ScenarioPicker</string>
             <string name="Source"><![CDATA[--[[
@@ -8852,63 +9230,243 @@ return ScenarioPicker
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">SessionLock</string>
             <string name="Source"><![CDATA[--[[
 	SessionLock  (ServerScriptService.Server.Lib.SessionLock)
 	Pure transform functions used inside DataStore:UpdateAsync so only one
-	server can own a player's data at a time (prevents item/coin duplication
-	when a player hops servers quickly).
+	session can own a player's data at a time. This prevents item and coin
+	duplication when a player hops servers quickly.
 
-	Stored record shape:  { Data = profile, Lock = { JobId = string, Time = unix } | nil }
+	Stored record shape:
+	  { Data = profile, Lock = { JobId, Session, Time } | nil, Corrupt = { Value, Time }? }
+
+	• Session is unique for every load, so even a quick rejoin on the SAME
+	  server waits for the previous session's final save instead of reading
+	  older data.
+	• A write only succeeds while the lock still belongs to the session doing
+	  it, so a server that lost its lock can never overwrite newer data.
+	• Data saved by a newer version of the game is never locked or changed.
+	• An unreadable value is kept in the record (Corrupt) rather than thrown
+	  away, and the player starts fresh.
 ]]
 
 local SessionLock = {}
 
 SessionLock.Result = {
 	Acquired = "Acquired",
-	Locked = "Locked", -- another live server owns it; caller should retry
+	Locked = "Locked", -- another live session owns it; the caller should wait and retry
+	TooNew = "TooNew", -- saved by a newer version of the game; left untouched
 }
 
+SessionLock.MaxCorruptBackup = 1_000_000 -- characters kept from an unreadable value
+
+local function ownerOf(lock): any
+	return lock.Session or lock.JobId
+end
+
+-- True if `record` is currently locked by `session`.
+function SessionLock.Owns(record: any, session: string): boolean
+	return type(record) == "table" and type(record.Lock) == "table" and ownerOf(record.Lock) == session
+end
+
+local function backup(value: any, now: number)
+	if type(value) == "string" and #value > SessionLock.MaxCorruptBackup then
+		value = value:sub(1, SessionLock.MaxCorruptBackup)
+	end
+	return { Value = value, Time = now }
+end
+
 --[[
-	Attempt to claim `record` for `jobId`.
-	Returns newRecord (to write, or nil to cancel the write), result.
+	Attempt to claim `record` for `session` (defaults to `jobId`).
+	Returns newRecord (to write, or nil to cancel the write), result, info.
+	  • info.LockAge: how old the lock that blocked us is (Locked).
+	  • info.Corrupt: true if unreadable data was set aside.
 	A lock older than `expiry` seconds is considered abandoned and is taken over.
+	With `maxVersion`, data saved by a newer schema is refused (TooNew) without locking it.
 ]]
-function SessionLock.Acquire(record: any, jobId: string, now: number, expiry: number)
-	if type(record) ~= "table" then
-		record = { Data = nil, Lock = nil }
+function SessionLock.Acquire(record: any, jobId: string, now: number, expiry: number, session: string?, maxVersion: number?)
+	local me = session or jobId
+	local info = {}
+	if record ~= nil and type(record) ~= "table" then
+		record = { Corrupt = backup(record, now) }
+		info.Corrupt = true
+	elseif record == nil then
+		record = {}
 	end
 	local lock = record.Lock
-	if type(lock) == "table" and lock.JobId ~= jobId and type(lock.Time) == "number" and now - lock.Time < expiry then
-		return nil, SessionLock.Result.Locked
+	if type(lock) == "table" and ownerOf(lock) ~= me and type(lock.Time) == "number" and now - lock.Time < expiry then
+		info.LockAge = now - lock.Time
+		return nil, SessionLock.Result.Locked, info
 	end
-	record.Lock = { JobId = jobId, Time = now }
-	return record, SessionLock.Result.Acquired
+	if maxVersion and type(record.Data) == "table" and (tonumber(record.Data.Version) or 1) > maxVersion then
+		return nil, SessionLock.Result.TooNew, info
+	end
+	if record.Data ~= nil and type(record.Data) ~= "table" then
+		record.Corrupt = backup(record.Data, now)
+		record.Data = nil
+		info.Corrupt = true
+	end
+	record.Lock = { JobId = jobId, Session = me, Time = now }
+	return record, SessionLock.Result.Acquired, info
 end
 
 --[[
 	Write `data` back. If `release` the lock is cleared, otherwise refreshed.
-	Returns nil (cancel write) if a different server has taken the lock, so a
-	stale server can never overwrite newer data.
+	Returns nil (cancel the write) unless this session still owns the lock,
+	so a server that lost its lock can never overwrite newer data.
 ]]
-function SessionLock.Write(record: any, jobId: string, data: any, now: number, release: boolean)
-	if type(record) == "table" and type(record.Lock) == "table" and record.Lock.JobId ~= jobId then
+function SessionLock.Write(record: any, jobId: string, data: any, now: number, release: boolean, session: string?)
+	local me = session or jobId
+	if not SessionLock.Owns(record, me) then
 		return nil, "LockStolen"
 	end
-	local newRecord = { Data = data, Lock = nil }
+	local newRecord = { Data = data, Lock = nil, Corrupt = record.Corrupt }
 	if not release then
-		newRecord.Lock = { JobId = jobId, Time = now }
+		newRecord.Lock = { JobId = jobId, Session = me, Time = now }
 	end
 	return newRecord, "Written"
+end
+
+-- Gives the lock back without touching the data (a load that was abandoned).
+function SessionLock.Release(record: any, session: string)
+	if not SessionLock.Owns(record, session) then
+		return nil, "NotOwner"
+	end
+	record.Lock = nil
+	return record, "Released"
 end
 
 return SessionLock
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="66">
+          <Properties>
+            <string name="Name">TradeLedger</string>
+            <string name="Source"><![CDATA[--[[
+	TradeLedger  (ServerScriptService.Server.Lib.TradeLedger)
+	The single place where a trade's fate is decided, so a trade can never
+	half-happen, even if a server crashes in the middle (see TradeService).
+
+	Every trade id gets one record in its own DataStore (Config.TradeStoreName):
+	  { State = "Committed" | "Cancelled", Time }
+	It holds no player ids or items (each player's own save has those), so
+	there's nothing in it to delete for a data-erasure request.
+
+	  TradeLedger.Decide(store, tradeId, "Committed")
+	      by the trading server, once BOTH players' saves hold the trade
+	  TradeLedger.Decide(store, tradeId, "Cancelled")
+	      by a later session that finds a trade nobody finished
+
+	Decide uses UpdateAsync, so the first decision written wins and is never
+	changed; a later call just gets that answer back. It returns
+	"Committed", "Cancelled", or nil when the DataStore couldn't be reached
+	(the trade stays pending and is decided later).
+]]
+
+local TradeLedger = {}
+TradeLedger.KeyPrefix = "Trade_"
+
+function TradeLedger.Key(tradeId: string): string
+	return TradeLedger.KeyPrefix .. tradeId
+end
+
+-- The UpdateAsync transform (pure). Returns newRecord (nil = leave it), decision.
+function TradeLedger.Transform(record: any, wanted: string, now: number): (any, string)
+	if type(record) == "table" and (record.State == "Committed" or record.State == "Cancelled") then
+		return nil, record.State -- already decided
+	end
+	return { State = wanted, Time = now }, wanted
+end
+
+--[[
+	options: { Attempts = 3, RetryDelay = 2, BeforeCall = fn? (waits for budget) }
+]]
+function TradeLedger.Decide(store: any, tradeId: string, wanted: string, options: { [string]: any }?): string?
+	local opts = options or {}
+	local attempts = opts.Attempts or 3
+	for attempt = 1, attempts do
+		local decision = nil
+		if opts.BeforeCall then
+			opts.BeforeCall()
+		end
+		local ok, err = pcall(function()
+			store:UpdateAsync(TradeLedger.Key(tradeId), function(record)
+				-- UpdateAsync may run this more than once; the last run is what counts.
+				local new, result = TradeLedger.Transform(record, wanted, os.time())
+				decision = result
+				return new
+			end)
+		end)
+		if ok and decision then
+			return decision
+		end
+		warn(("[TradeLedger] Couldn't record trade %s (attempt %d): %s"):format(tradeId, attempt, tostring(err)))
+		if attempt < attempts then
+			task.wait((opts.RetryDelay or 2) * attempt)
+		end
+	end
+	return nil
+end
+
+return TradeLedger
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="67">
+          <Properties>
+            <string name="Name">TravelCheck</string>
+            <string name="Source"><![CDATA[--[[
+	TravelCheck  (ServerScriptService.Server.Lib.TravelCheck)
+	"Could this player really have got here that fast?"
+
+	Rewards that depend on where you're standing (Memory Stars, talking to
+	people, visiting districts, world actions) are also checked against the
+	place and time of the player's last such reward. Moving further than
+	Grace + MaxSpeed × seconds since then means the character was
+	teleported (an exploit), so the reward waits until the trip would have
+	been possible on foot. Normal play never notices: walking is 16 studs/s
+	and MaxSpeed allows twice that.
+
+	local tracker = TravelCheck.new()
+	tracker:Allow(player, position) -> boolean   (records the spot when allowed)
+	tracker:Reset(player)                        (respawned: starts afresh)
+]]
+
+local TravelCheck = {}
+TravelCheck.__index = TravelCheck
+
+TravelCheck.MaxSpeed = 32 -- studs per second (twice the default walk speed)
+TravelCheck.Grace = 50 -- studs that never count (things right next to each other)
+
+function TravelCheck.new(clock: (() -> number)?)
+	return setmetatable({ Last = {}, Clock = clock or os.clock }, TravelCheck)
+end
+
+function TravelCheck:Allow(player: Player, position: Vector3): boolean
+	local now = self.Clock()
+	local last = self.Last[player]
+	if last then
+		local distance = (position - last.Position).Magnitude
+		if distance > TravelCheck.Grace + TravelCheck.MaxSpeed * (now - last.Time) then
+			return false
+		end
+	end
+	self.Last[player] = { Position = position, Time = now }
+	return true
+end
+
+function TravelCheck:Reset(player: Player)
+	self.Last[player] = nil
+end
+
+return TravelCheck
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">Validate</string>
             <string name="Source"><![CDATA[--[[
@@ -9000,7 +9558,7 @@ return Validate
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">Yearly</string>
             <string name="Source"><![CDATA[--[[
@@ -9187,7 +9745,7 @@ return Yearly
           </Properties>
         </Item>
       </Item>
-      <Item class="Script" referent="66">
+      <Item class="Script" referent="70">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -9248,11 +9806,11 @@ print(("[Server] CHOOSE YOUR LIFE started with %d services"):format(#services))
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="67">
+      <Item class="Folder" referent="71">
         <Properties>
           <string name="Name">Services</string>
         </Properties>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="72">
           <Properties>
             <string name="Name">ChallengeService</string>
             <string name="Source"><![CDATA[--[[
@@ -9387,7 +9945,7 @@ return ChallengeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="73">
           <Properties>
             <string name="Name">CityEventService</string>
             <string name="Source"><![CDATA[--[[
@@ -9533,10 +10091,16 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 	if not event.Invited[player] then
 		return false, "NotEligible"
 	end
-	local result
+	local result, ineligible = nil, false
 	DataService.Update(player, function(d)
 		local life = d.Slots[d.ActiveSlot]
 		if type(life) ~= "table" or life.Completed then
+			return
+		end
+		-- Checked again on the life it will change: switching to another life
+		-- after the invite doesn't get round the event's requirements.
+		if not Conditions.Check(life, event.Def.Requires) then
+			ineligible = true
 			return
 		end
 		local lifeRng = Random.new((life.Seed + #life.Decisions * 17 + event.Id * 13) % 2147483646 + 1)
@@ -9556,6 +10120,9 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 			Lucky = event.OutcomeIndex > 0,
 		}
 	end)
+	if ineligible then
+		return false, "NotEligible"
+	end
 	if not result then
 		return false, "NoLife"
 	end
@@ -9587,15 +10154,17 @@ return CityEventService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="70">
+        <Item class="ModuleScript" referent="74">
           <Properties>
             <string name="Name">CollectibleService</string>
             <string name="Source"><![CDATA[--[[
 	CollectibleService  (ServerScriptService.Server.Services.CollectibleService)
 	Memory Stars (Shared/Data/Collectibles) hidden around Lifeville.
 	CollectStar(starId): the server checks the star exists, you haven't found
-	it already, and your character is right next to it; then it's saved,
-	pays Collectibles.Coins, and may unlock a secret achievement.
+	it already, your character is right next to it, its district is open
+	for your life, and you could have got there that fast (no teleporting,
+	see WorldService.CheckTravel); then it's saved, pays Collectibles.Coins,
+	and may unlock a secret achievement.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -9604,6 +10173,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
 local Collectibles = require(Shared.Data.Collectibles)
+local World = require(Shared.Data.World)
 
 local Server = script.Parent.Parent
 local Validate = require(Server.Lib.Validate)
@@ -9639,6 +10209,13 @@ function CollectibleService.Collect(player: Player, starId: string)
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if not root or (root.Position - part.Position).Magnitude > CollectibleService.MaxDistance then
 		return false, "TooFar"
+	end
+	-- Behind a district wall that hasn't opened for this life yet?
+	if not World.IsUnlocked(def.District, World.StageOf(DataService.GetActiveLife(player))) then
+		return false, "Locked"
+	end
+	if not WorldService.CheckTravel(player, root.Position) then
+		return false, "TooFast"
 	end
 	local found = 0
 	DataService.Update(player, function(d)
@@ -9677,7 +10254,7 @@ return CollectibleService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="71">
+        <Item class="ModuleScript" referent="75">
           <Properties>
             <string name="Name">CosmeticsService</string>
             <string name="Source"><![CDATA[--[[
@@ -9815,7 +10392,7 @@ return CosmeticsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="72">
+        <Item class="ModuleScript" referent="76">
           <Properties>
             <string name="Name">DailyService</string>
             <string name="Source"><![CDATA[--[[
@@ -9886,7 +10463,7 @@ return DailyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="73">
+        <Item class="ModuleScript" referent="77">
           <Properties>
             <string name="Name">DataService</string>
             <string name="Source"><![CDATA[--[[
@@ -9894,12 +10471,25 @@ return DailyService
 	Owns every player's saved profile on this server.
 
 	• Loads with a session lock (Lib/SessionLock) inside UpdateAsync so two
-	  servers can never both write the same player's data (anti-duplication).
-	• Retries loads/saves with backoff; kicks with a friendly message rather
-	  than letting a player play on unsaved/blank data.
+	  sessions can never both write the same player's data (anti-duplication).
+	  Every load gets its own session id, so a quick rejoin, even on the same
+	  server, waits for the previous session's final save.
+	• If another server still holds the lock (the player just came from it),
+	  waits for it to finish saving and shows that on the loading screen. A
+	  lock its server stopped refreshing (a crash) is taken over after
+	  Config.SessionLockExpiry.
+	• Never lets a player play on blank data when their real data didn't
+	  load: they're told why and asked to rejoin. Data saved by a newer
+	  version of the game is left untouched (no lock is taken on it).
+	• Repairs wrong-typed values on load (DataTemplate.Upgrade) and anything
+	  a DataStore can't store on save (TableUtil.Sanitize), with a warning,
+	  instead of losing the save. Oversized saves trim old Life History.
 	• Autosaves every Config.AutosaveInterval (this also refreshes the lock),
-	  saves + releases on leave, and flushes everything in BindToClose.
-	• Validates that data is DataStore-serializable before writing.
+	  saves and releases on leave, retries a failed final save in the
+	  background, and flushes everything in BindToClose (including players
+	  whose load finishes while the server is closing; long retry waits are
+	  skipped then, so everything fits in Roblox's 30-second window).
+	• Saves requested while another save is running are merged into one.
 	• Replicates a sanitized snapshot to the owning client only (throttled).
 	• Falls back to an in-memory MockDataStore in Studio when API access is off.
 
@@ -9935,21 +10525,38 @@ local JOB_ID = if game.JobId ~= "" then game.JobId else "Studio_" .. HttpService
 
 type Entry = {
 	Data: any,
+	Session: string,
 	Saving: boolean,
 	Releasing: boolean,
+	Released: boolean,
 	LockLost: boolean,
 	ReplicationQueued: boolean,
 	SentHistoryKey: string?,
+	Generation: number, -- bumped by every Update
+	SavedGeneration: number, -- the Generation the last successful save started from
+	LastSaveOk: boolean,
+	Warned: boolean,
 }
+
+-- A final save that failed and is being retried in the background.
+type Release = { Data: any, Session: string, Name: string, Busy: boolean, Cancelled: boolean, Attempts: number }
 
 local store: any = nil
 local entries: { [Player]: Entry } = {}
 local loading: { [Player]: boolean } = {}
+local releases: { [number]: Release } = {}
 local activeSaves = 0
 local shuttingDown = false
 
-local function keyFor(player: Player): string
-	return Config.DataKeyPrefix .. player.UserId
+local KICK_MESSAGES = {
+	TooNew = "This server is running an older version of CHOOSE YOUR LIFE than your save. Please rejoin to play the newest version.",
+	Locked = "Your last game is still saving. Please rejoin in a minute or two.",
+	LoadFailed = "We couldn't reach Roblox's save servers to load your life safely. Please rejoin in a moment.",
+	UpgradeFailed = "Your save couldn't be opened by this version of the game. It's safe and unchanged; please rejoin in a little while.",
+}
+
+local function keyFor(userId: number): string
+	return Config.DataKeyPrefix .. userId
 end
 
 local function chooseStore()
@@ -9971,69 +10578,152 @@ local function waitForBudget(requestType: Enum.DataStoreRequestType)
 	if DataService.UsingMockStore then
 		return
 	end
-	local deadline = os.clock() + 10
+	local deadline = os.clock() + (if shuttingDown then 1 else 10)
 	while DataStoreService:GetRequestBudgetForRequestType(requestType) < 1 and os.clock() < deadline do
 		task.wait(0.5)
 	end
 end
 
+-- Waits (up to 10 s) until Roblox allows another request of this type.
+DataService.WaitForBudget = waitForBudget
+
+local namedMocks = {}
+-- Another DataStore by name (the trade ledger), with the same Studio fallback.
+function DataService.GetStore(name: string)
+	if DataService.UsingMockStore then
+		namedMocks[name] = namedMocks[name] or MockDataStore.new()
+		return namedMocks[name]
+	end
+	return DataStoreService:GetDataStore(name)
+end
+
+local function setStatus(player: Player, text: string)
+	if player.Parent then
+		Net.Fire("LoadStatus", player, text)
+	end
+end
+
 -- ===== Load =====
-local function loadData(player: Player): (any, string?)
-	local key = keyFor(player)
-	for attempt = 1, Config.LoadRetries do
-		local status, loadedRecord
+-- Gives back a lock we took for a load that can't be used.
+local function releaseLock(key: string, session: string)
+	pcall(function()
+		store:UpdateAsync(key, function(record)
+			return (SessionLock.Release(record, session))
+		end)
+	end)
+end
+
+local function loadData(player: Player, session: string): (any, string?)
+	local key = keyFor(player.UserId)
+	local failures = 0
+	local waited = 0
+	while true do
+		if shuttingDown then
+			return nil, "ShuttingDown"
+		end
+		local status, loadedRecord, info
 		waitForBudget(Enum.DataStoreRequestType.UpdateAsync)
 		local ok, err = pcall(function()
 			store:UpdateAsync(key, function(record)
-				local newRecord, result = SessionLock.Acquire(record, JOB_ID, os.time(), Config.SessionLockExpiry)
-				status = result
-				loadedRecord = newRecord
+				local newRecord, result, details = SessionLock.Acquire(record, JOB_ID, os.time(), Config.SessionLockExpiry, session, DataTemplate.CurrentVersion)
+				status, loadedRecord, info = result, newRecord, details
 				return newRecord
 			end)
 		end)
 
 		if ok and status == SessionLock.Result.Acquired then
+			if info and info.Corrupt then
+				warn(("[DataService] %s's saved data couldn't be read. A copy was kept in their record (Corrupt) and they start fresh."):format(player.Name))
+			end
 			local data = loadedRecord.Data
 			if data == nil then
 				data = DataTemplate.NewProfile()
 			end
-			local upgraded, reason = DataTemplate.Upgrade(data)
-			if not upgraded then
-				return nil, reason
+			local okUpgrade, upgraded, reason, repaired = pcall(DataTemplate.Upgrade, data)
+			if not okUpgrade or not upgraded then
+				-- Give the lock straight back so they can rejoin without waiting for it to expire.
+				warn(("[DataService] Couldn't upgrade %s's data: %s"):format(player.Name, tostring(if okUpgrade then reason else upgraded)))
+				releaseLock(key, session)
+				return nil, if okUpgrade then (reason or "UpgradeFailed") else "UpgradeFailed"
+			end
+			if repaired and #repaired > 0 then
+				warn(("[DataService] Repaired %d value(s) in %s's data: %s"):format(#repaired, player.Name, table.concat(repaired, ", ", 1, math.min(#repaired, 8))))
 			end
 			return upgraded
-		end
-
-		if not ok then
-			warn(("[DataService] Load attempt %d for %s failed: %s"):format(attempt, player.Name, tostring(err)))
+		elseif ok and status == SessionLock.Result.TooNew then
+			return nil, "TooNew"
+		elseif ok and status == SessionLock.Result.Locked then
+			-- Usually the server they just left is still saving; wait for it.
+			if waited > Config.SessionLockExpiry + 60 then
+				return nil, "Locked"
+			end
+			local remaining = math.max(0, Config.SessionLockExpiry - (info and info.LockAge or 0))
+			setStatus(player, if remaining > 90 then ("Your last game is still saving… (this can take up to %d minutes after a server problem)"):format(math.ceil(remaining / 60)) else "Your last game is still saving…")
+			local delay = math.min(Config.LockRetryDelay, math.max(0.1, remaining + 1))
+			task.wait(delay)
+			waited += delay
 		else
-			warn(("[DataService] %s's data is locked by another server (attempt %d)"):format(player.Name, attempt))
+			failures += 1
+			warn(("[DataService] Load attempt %d for %s failed: %s"):format(failures, player.Name, tostring(err)))
+			if failures >= Config.LoadRetries then
+				return nil, "LoadFailed"
+			end
+			setStatus(player, "Having trouble reaching Roblox's save servers. Trying again…")
+			task.wait(Config.LoadRetryDelay * failures)
 		end
 		if player.Parent == nil then
 			return nil, "PlayerLeft"
 		end
-		task.wait(Config.LoadRetryDelay * attempt)
 	end
-	return nil, "Could not load data after " .. Config.LoadRetries .. " attempts"
 end
 
 -- ===== Save =====
--- Returns true when the write is confirmed.
-local function writeData(player: Player, data: any, release: boolean): (boolean, string?)
-	local serializable, problem = TableUtil.IsSerializable(data)
-	if not serializable then
-		warn("[DataService] Refusing to save unserializable data for " .. player.Name .. ": " .. tostring(problem))
-		return false, "Unserializable"
+-- JSON length of a value (what Roblox's size limit counts). 0 if it can't be measured.
+local function encodedSize(value: any): number
+	local ok, json = pcall(HttpService.JSONEncode, HttpService, value)
+	return if ok and type(json) == "string" then #json else 0
+end
+
+-- A copy that a DataStore can store and that fits under Config.MaxSaveSize.
+local function preparePayload(name: string, data: any, warnOnce: () -> boolean): (any, string?)
+	local payload, problems = TableUtil.Sanitize(data)
+	if #problems > 0 and warnOnce() then
+		warn(("[DataService] Fixed %d value(s) that DataStores can't store in %s's data: %s"):format(#problems, name, table.concat(problems, ", ", 1, math.min(#problems, 8))))
 	end
-	local payload = TableUtil.DeepCopy(data)
-	local key = keyFor(player)
+	local size = encodedSize(payload)
+	if size > Config.MaxSaveSize then
+		-- Never lose the whole save: drop the oldest Life History and trade log entries first.
+		for _, listName in ipairs({ "LifeHistory", "TradeLog" }) do
+			local list = payload[listName]
+			while type(list) == "table" and #list > 0 and size > Config.MaxSaveSize do
+				table.remove(list, 1)
+				size = encodedSize(payload)
+			end
+		end
+		warn(("[DataService] %s's data was too large to save; trimmed old history to %d characters."):format(name, size))
+		if size > Config.MaxSaveSize then
+			return nil, "TooLarge"
+		end
+	end
+	return payload
+end
+
+-- Returns true when the write is confirmed.
+local function writeData(userId: number, name: string, data: any, release: boolean, session: string, warnOnce: (() -> boolean)?): (boolean, string?)
+	local payload, problem = preparePayload(name, data, warnOnce or function()
+		return true
+	end)
+	if not payload then
+		return false, problem
+	end
+	local key = keyFor(userId)
 
 	for attempt = 1, Config.SaveRetries do
 		local status
 		waitForBudget(Enum.DataStoreRequestType.UpdateAsync)
 		local ok, err = pcall(function()
 			store:UpdateAsync(key, function(record)
-				local newRecord, result = SessionLock.Write(record, JOB_ID, payload, os.time(), release)
+				local newRecord, result = SessionLock.Write(record, JOB_ID, payload, os.time(), release, session)
 				status = result
 				return newRecord
 			end)
@@ -10043,27 +10733,50 @@ local function writeData(player: Player, data: any, release: boolean): (boolean,
 		elseif ok and status == "LockStolen" then
 			return false, "LockStolen"
 		end
-		warn(("[DataService] Save attempt %d for %s failed: %s"):format(attempt, player.Name, tostring(err)))
+		warn(("[DataService] Save attempt %d for %s failed: %s"):format(attempt, name, tostring(err)))
 		if attempt < Config.SaveRetries then
-			task.wait(2 ^ attempt)
+			task.wait(if shuttingDown then 0.5 else 2 ^ attempt)
 		end
 	end
 	return false, "SaveFailed"
 end
 
-local function saveEntry(player: Player, release: boolean): boolean
+--[[
+	Saves one player's data. A save asked for while another is running waits
+	for it; if a save that started after the request already covered every
+	change, no extra write is made. `force` always writes (autosave keeps the
+	lock fresh even when nothing changed).
+]]
+local function saveEntry(player: Player, release: boolean, force: boolean?): (boolean, string?)
 	local entry = entries[player]
 	if not entry or entry.LockLost then
-		return false
+		return false, "NotLoaded"
 	end
+	local wanted = entry.Generation
 	while entry.Saving do
 		task.wait()
 	end
+	if entry.Released or entry.LockLost then
+		return entry.LastSaveOk and not entry.LockLost, if entry.LockLost then "LockStolen" else nil
+	end
+	if not release and not force and entry.LastSaveOk and entry.SavedGeneration >= wanted then
+		return true
+	end
 	entry.Saving = true
 	activeSaves += 1
-	local ok, reason = writeData(player, entry.Data, release)
+	local generation = entry.Generation
+	local ok, reason = writeData(player.UserId, player.Name, entry.Data, release, entry.Session, function()
+		local first = not entry.Warned
+		entry.Warned = true
+		return first
+	end)
 	activeSaves -= 1
 	entry.Saving = false
+	entry.LastSaveOk = ok
+	if ok then
+		entry.SavedGeneration = generation
+		entry.Released = release
+	end
 
 	if reason == "LockStolen" then
 		entry.LockLost = true
@@ -10072,7 +10785,32 @@ local function saveEntry(player: Player, release: boolean): boolean
 			player:Kick("Your game was opened on another server. Please rejoin.")
 		end
 	end
-	return ok
+	return ok, reason
+end
+
+-- Keeps trying a failed final save in the background while this server runs.
+local function retryRelease(userId: number, job: Release)
+	if job.Cancelled or releases[userId] ~= job then
+		return
+	end
+	job.Busy = true
+	job.Attempts += 1
+	local ok, reason = writeData(userId, job.Name, job.Data, true, job.Session)
+	job.Busy = false
+	if job.Cancelled or releases[userId] ~= job then
+		return
+	end
+	if ok or reason == "LockStolen" or reason == "TooLarge" then
+		releases[userId] = nil
+		if ok then
+			warn(("[DataService] Saved %s's data on retry %d."):format(job.Name, job.Attempts))
+		end
+	elseif job.Attempts < Config.ReleaseRetries and not shuttingDown then
+		task.delay(Config.ReleaseRetryDelay, retryRelease, userId, job)
+	else
+		releases[userId] = nil
+		warn(("[DataService] Gave up saving %s's last changes after %d retries."):format(job.Name, job.Attempts))
+	end
 end
 
 -- ===== Replication =====
@@ -10152,13 +10890,23 @@ end
 	The only way to change saved data. `mutator(data)` edits in place.
 	Returns true + mutator's return value, or false if data isn't loaded.
 	The mutator must not yield.
+	All or nothing: if the mutator errors part-way, every change it made is
+	undone (TableUtil.Rollback) before the error is passed on, so a bug can
+	never leave half a reward or half a decision in someone's save.
 ]]
 function DataService.Update(player: Player, mutator: (any) -> any)
 	local entry = entries[player]
 	if not entry or entry.Releasing then
 		return false
 	end
-	local result = mutator(entry.Data)
+	local checkpoint = TableUtil.Checkpoint(entry.Data)
+	local ok, result = xpcall(mutator, debug.traceback, entry.Data)
+	if not ok then
+		TableUtil.Rollback(checkpoint)
+		warn(("[DataService] A change to %s's data failed and was undone: %s"):format(player.Name, tostring(result)))
+		error("DataService.Update failed (changes undone)", 2)
+	end
+	entry.Generation += 1
 	replicate(player)
 	return true, result
 end
@@ -10173,8 +10921,9 @@ function DataService.GetActiveLife(player: Player)
 	return if type(life) == "table" then life else nil
 end
 
+-- Saves straight away (purchases, trades). Returns true once the write is confirmed.
 function DataService.SaveNow(player: Player): boolean
-	return saveEntry(player, false)
+	return (saveEntry(player, false))
 end
 
 -- ===== Lifecycle =====
@@ -10183,22 +10932,59 @@ local function onPlayerAdded(player: Player)
 		return
 	end
 	loading[player] = true
-	local data, reason = loadData(player)
+	local userId = player.UserId
+
+	-- Rejoining this server while its last session's final save is still running: wait for it.
+	local deadline = os.clock() + 30
+	while releases[userId] and releases[userId].Busy and os.clock() < deadline do
+		task.wait(0.1)
+	end
+
+	local data, reason, session
+	local pending = releases[userId]
+	local unsaved = false
+	if pending and not pending.Busy then
+		-- Their last session here couldn't save yet and still holds the lock: carry on with it.
+		pending.Cancelled = true
+		releases[userId] = nil
+		data, session, unsaved = pending.Data, pending.Session, true
+	else
+		session = JOB_ID .. "/" .. HttpService:GenerateGUID(false)
+		local okLoad, loaded, why = pcall(loadData, player, session)
+		if okLoad then
+			data, reason = loaded, why
+		else
+			warn("[DataService] Error while loading " .. player.Name .. ": " .. tostring(loaded))
+			data, reason = nil, "LoadFailed"
+		end
+	end
 	loading[player] = nil
 
 	if not data then
-		if reason ~= "PlayerLeft" and player.Parent then
+		if reason ~= "PlayerLeft" and reason ~= "ShuttingDown" and player.Parent then
 			warn("[DataService] Failed to load " .. player.Name .. ": " .. tostring(reason))
-			player:Kick("We couldn't load your life safely (" .. tostring(reason) .. "). Please rejoin in a moment.")
+			player:Kick(KICK_MESSAGES[reason] or ("We couldn't load your life safely (" .. tostring(reason) .. "). Please rejoin in a moment."))
 		end
 		return
 	end
 
-	local entry: Entry = { Data = data, Saving = false, Releasing = false, LockLost = false, ReplicationQueued = false }
+	local entry: Entry = {
+		Data = data,
+		Session = session,
+		Saving = false,
+		Releasing = false,
+		Released = false,
+		LockLost = false,
+		ReplicationQueued = false,
+		Generation = if unsaved then 1 else 0,
+		SavedGeneration = 0,
+		LastSaveOk = not unsaved,
+		Warned = false,
+	}
 	entries[player] = entry
 
-	if player.Parent == nil then
-		-- Left while loading: release the lock we just took.
+	if player.Parent == nil or shuttingDown then
+		-- Left while loading, or the server is closing: release the lock we just took.
 		entry.Releasing = true
 		saveEntry(player, true)
 		entries[player] = nil
@@ -10217,22 +11003,56 @@ local function onPlayerRemoving(player: Player)
 	DataService.ProfileReleasing:Fire(player, entry.Data)
 	task.wait() -- let ProfileReleasing handlers (deferred) run their final edits
 	entry.Releasing = true
-	saveEntry(player, true)
+	local userId = player.UserId
+	local job: Release = { Data = entry.Data, Session = entry.Session, Name = player.Name, Busy = true, Cancelled = false, Attempts = 0 }
+	releases[userId] = job
+	local ok, reason = saveEntry(player, true)
 	entries[player] = nil
+	job.Busy = false
+	if releases[userId] ~= job then
+		return
+	end
+	if ok or entry.LockLost or reason == "LockStolen" or reason == "TooLarge" or reason == "NotLoaded" then
+		releases[userId] = nil
+	elseif not shuttingDown then
+		warn(("[DataService] %s's final save failed (%s); retrying in the background."):format(player.Name, tostring(reason)))
+		task.delay(Config.ReleaseRetryDelay, retryRelease, userId, job)
+	end
 end
 
 local function onClose()
 	shuttingDown = true
 	local pending = 0
-	for player in pairs(entries) do
-		pending += 1
-		task.spawn(function()
-			onPlayerRemoving(player)
-			pending -= 1
-		end)
+	local started = {}
+	local function releaseLoaded()
+		for player, entry in pairs(entries) do
+			if not started[entry] and not entry.Releasing then
+				started[entry] = true
+				pending += 1
+				task.spawn(function()
+					onPlayerRemoving(player)
+					pending -= 1
+				end)
+			end
+		end
 	end
+	releaseLoaded()
+	for userId, job in pairs(releases) do
+		if not job.Busy then
+			pending += 1
+			task.spawn(function()
+				retryRelease(userId, job)
+				pending -= 1
+			end)
+		end
+	end
+	-- Wait for every save, and for loads still running (they release as soon as they finish).
 	local deadline = os.clock() + 25
-	while (pending > 0 or activeSaves > 0) and os.clock() < deadline do
+	while os.clock() < deadline do
+		releaseLoaded()
+		if pending == 0 and activeSaves == 0 and next(loading) == nil then
+			break
+		end
 		task.wait(0.1)
 	end
 end
@@ -10266,9 +11086,12 @@ function DataService.Start()
 	task.spawn(function()
 		while not shuttingDown do
 			task.wait(Config.AutosaveInterval)
+			local i = 0
 			for player, entry in pairs(entries) do
 				if not entry.Releasing then
-					task.spawn(saveEntry, player, false)
+					-- Spread the writes out a little so they don't all hit at once.
+					task.delay(i * 0.25, saveEntry, player, false, true)
+					i += 1
 				end
 			end
 		end
@@ -10280,12 +11103,13 @@ DataService._setStore = function(s, isMock)
 	store = s
 	DataService.UsingMockStore = isMock
 end
+DataService._releases = releases
 
 return DataService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="74">
+        <Item class="ModuleScript" referent="78">
           <Properties>
             <string name="Name">LeaderboardService</string>
             <string name="Source"><![CDATA[--[[
@@ -10293,12 +11117,17 @@ return DataService
 	🏆 Global and friends leaderboards (Shared/Data/Leaderboards), the Hall of
 	Fame board in Lifeville Plaza, and the player list (leaderstats).
 
-	Global boards use one OrderedDataStore per board ("CYL_LB_<board>"):
+	Global boards use one OrderedDataStore per board (Leaderboards.StorePrefix .. board):
 	  • scores come from saved profiles on the server, never from clients;
 	  • written when they change (every SubmitSeconds) and when you leave,
 	    only while the DataStore request budget allows;
-	  • players who set Privacy → My life stats to "Nobody" are removed
-	    from global boards and the player list.
+	  • the top list is read at most once per CacheSeconds per board, however
+	    often players open it (opening it never writes anything); your own
+	    row is filled in from your live data, so it's always up to date,
+	    while other players' rows update every few minutes;
+	  • leaderboards show your totals to everyone unless you set Privacy →
+	    My life stats to "Nobody" (the Settings screen says so), which
+	    removes you from global boards and the player list.
 	Friends boards: your Roblox friends (Players:GetFriendsAsync), with live
 	scores for friends in this server and cached lookups for the rest.
 	In Studio without API access an in-memory store is used (nothing saved).
@@ -10346,7 +11175,7 @@ local function store(boardId: string)
 	local s = nil
 	if not usingMock() then
 		local ok, result = pcall(function()
-			return DataStoreService:GetOrderedDataStore("CYL_LB_" .. boardId)
+			return DataStoreService:GetOrderedDataStore(Leaderboards.StorePrefix .. boardId)
 		end)
 		if ok then
 			s = result
@@ -10392,6 +11221,7 @@ function LeaderboardService.Submit(player: Player)
 			if mine[board.Id] ~= "removed" and budget(Enum.DataStoreRequestType.SetIncrementSortedAsync) then
 				if pcall(s.RemoveAsync, s, key) then
 					mine[board.Id] = "removed"
+					topCache[board.Id] = nil -- they shouldn't show up any more
 				end
 			end
 		else
@@ -10406,7 +11236,6 @@ function LeaderboardService.Submit(player: Player)
 			end
 		end
 	end
-	topCache = {} -- fresh scores show on the next look
 end
 
 local function resolveNames(ids: { number })
@@ -10529,6 +11358,40 @@ function LeaderboardService.Friends(player: Player, boardId: string)
 	return entries
 end
 
+-- The cached top list as `player` sees it: their own row comes from their
+-- live data (others' rows are as of their last submit). Reads only; the
+-- cached rows are copied, never changed.
+function LeaderboardService.GlobalFor(player: Player, boardId: string)
+	local board = Leaderboards.ById[boardId]
+	local list = {}
+	for _, entry in ipairs(LeaderboardService.Top(boardId)) do
+		if entry.UserId ~= player.UserId then
+			table.insert(list, table.clone(entry))
+		end
+	end
+	local data = DataService.Get(player)
+	if data and not hidden(data) then
+		local value = math.floor(board.Value(data))
+		local lowest = list[#list]
+		if value > 0 and (#list < LeaderboardService.TopSize or (lowest and value > lowest.Value)) then
+			table.insert(list, { UserId = player.UserId, Name = player.DisplayName or player.Name, Value = value })
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.Value == b.Value then
+			return a.UserId < b.UserId
+		end
+		return a.Value > b.Value
+	end)
+	while #list > LeaderboardService.TopSize do
+		table.remove(list)
+	end
+	for rank, entry in ipairs(list) do
+		entry.Rank = rank
+	end
+	return list
+end
+
 -- ===== Hall of Fame (Plaza) and the player list =====
 function LeaderboardService.UpdateHallOfFame()
 	local board = Leaderboards.ById[Leaderboards.HallOfFame]
@@ -10597,15 +11460,15 @@ function LeaderboardService.Start()
 		if not id or not which then
 			return false, "BadArgs"
 		end
-		LeaderboardService.Submit(player)
-		local entries = if which == "Global" then LeaderboardService.Top(id) else LeaderboardService.Friends(player, id)
+		local entries = if which == "Global" then LeaderboardService.GlobalFor(player, id) else LeaderboardService.Friends(player, id)
 		local you = nil
 		for _, entry in ipairs(entries) do
 			if entry.UserId == player.UserId then
 				you = entry
 			end
 		end
-		return true, { Board = id, Scope = which, Entries = entries, You = you, Offline = usingMock() }
+		local data = DataService.Get(player)
+		return true, { Board = id, Scope = which, Entries = entries, You = you, Hidden = data ~= nil and hidden(data) or nil, Offline = usingMock() }
 	end)
 	task.spawn(function()
 		while true do
@@ -10622,7 +11485,7 @@ return LeaderboardService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="75">
+        <Item class="ModuleScript" referent="79">
           <Properties>
             <string name="Name">LifeService</string>
             <string name="Source"><![CDATA[--[[
@@ -10663,6 +11526,7 @@ local Signal = require(Shared.Util.Signal)
 local LifeStages = require(Shared.Data.LifeStages)
 local DataTemplate = require(Shared.Data.DataTemplate)
 local TableUtil = require(Shared.Util.TableUtil)
+local Format = require(Shared.Util.Format)
 local Config = require(Shared.Config)
 local Legacy = require(Shared.Data.Legacy)
 
@@ -10709,6 +11573,11 @@ local function cleanName(raw: any): string?
 	local name = raw:gsub("%c", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
 	local length = utf8.len(name)
 	if not length or length < NAME_MIN or length > NAME_MAX then
+		return nil
+	end
+	-- Life names appear on other players' screens; "<" and ">" could add
+	-- rich-text tags there, so they aren't allowed.
+	if name:find("[<>]") then
 		return nil
 	end
 	return name
@@ -10761,7 +11630,7 @@ function LifeService.ToClient(scenario, life)
 		Id = scenario.Id,
 		Icon = scenario.Icon or "✨",
 		Title = scenario.Title,
-		Description = (scenario.Description:gsub("{name}", life.Name)),
+		Description = Format.Personalise(scenario.Description, life.Name),
 		Age = life.Age,
 		Stage = life.Stage,
 		StageName = stage.DisplayName,
@@ -11195,7 +12064,7 @@ return LifeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="76">
+        <Item class="ModuleScript" referent="80">
           <Properties>
             <string name="Name">NPCService</string>
             <string name="Source"><![CDATA[--[[
@@ -11610,7 +12479,7 @@ return NPCService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="77">
+        <Item class="ModuleScript" referent="81">
           <Properties>
             <string name="Name">PartyService</string>
             <string name="Source"><![CDATA[--[[
@@ -11632,6 +12501,17 @@ return NPCService
 	  part of. Group events don't use a decision or change anyone's age.
 	  Each member's life also gains the others as named friends and records
 	  the shared moment (it appears in the Final Reveal).
+	  Only the players who were asked to vote are affected: someone who joins
+	  while a vote is running waits for the next one, and a voter whose life
+	  changed (another save slot, or it no longer qualifies) is left out.
+	  The cooldown belongs to each PLAYER (saved in their profile), so
+	  leaving and re-forming a circle doesn't skip it.
+
+	Invites respect the receiver's "Requests" privacy setting, and a player
+	who declines (or ignores) an invite isn't asked again by the same person
+	straight away (Lib/RequestGuard: the wait doubles after every decline).
+	Circle members only see each other's current life if "My life stats"
+	allows it.
 
 	Group Life Reveal (PartyStartReveal): everyone watches each member's
 	predicted futures, then a "most likely to…" board. Privacy settings
@@ -11656,6 +12536,7 @@ local Careers = require(Shared.Data.Careers)
 local Style = require(Shared.Util.Style)
 
 local Server = script.Parent.Parent
+local RequestGuard = require(Server.Lib.RequestGuard)
 local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
@@ -11664,6 +12545,7 @@ local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
 local RevealService = require(script.Parent.RevealService)
+local SettingsService = require(script.Parent.SettingsService)
 
 local PartyService = {}
 PartyService.Priority = 36
@@ -11674,6 +12556,7 @@ PartyService.VoteSeconds = 40
 PartyService.EventCooldown = 90
 PartyService.RevealCooldown = 45
 PartyService.MaxSharedMoments = 10
+PartyService.MaxPendingInvites = 3 -- invites one player can have waiting at once
 
 PartyService.EventResolved = Signal.new() -- (party, scenario, choiceId, outcomeIndex)
 
@@ -11682,6 +12565,8 @@ local partyOf: { [Player]: any } = {}
 local invites = {}
 local counters = { Party = 0, Invite = 0, Event = 0, Reveal = 0 }
 local rng = Random.new()
+local inviteGuard = RequestGuard.new()
+local revealUsedAt: { [number]: number } = {} -- [userId] = when they last took part in a group reveal
 
 -- ===== Helpers =====
 local function now(): number
@@ -11720,14 +12605,41 @@ function PartyService.SameParty(a: Player, b: Player): boolean
 	return partyOf[a] ~= nil and partyOf[a] == partyOf[b]
 end
 
-local function memberInfo(party, player: Player)
+-- Seconds until `player` can take part in another group event (0 = now).
+local function eventWait(player: Player): number
+	local data = DataService.Get(player)
+	local last = data and type(data.Cooldowns) == "table" and data.Cooldowns.GroupEvent or 0
+	return math.max(0, PartyService.EventCooldown - (os.time() - last))
+end
+
+local function revealWait(player: Player): number
+	return math.max(0, PartyService.RevealCooldown - (now() - (revealUsedAt[player.UserId] or -math.huge)))
+end
+
+-- The longest wait of anyone in the circle.
+local function circleWait(party, waitFor: (Player) -> number): number
+	local longest = 0
+	for _, member in ipairs(party.Members) do
+		longest = math.max(longest, waitFor(member))
+	end
+	return longest
+end
+
+-- May `viewer` know about `player`'s current life? ("My life stats" privacy)
+local function canSeeLife(viewer: Player, player: Player): boolean
+	return SettingsService.CanView(player, "ShareStats", RevealService.Relation(viewer, player))
+end
+
+local function memberInfo(party, player: Player, viewer: Player)
 	local info = { UserId = player.UserId, DisplayName = displayName(player), IsLeader = party.Leader == player }
 	local data = DataService.Get(player)
 	if data then
 		info.Style = Style.Public(data.Inventory.Equipped)
 	end
 	local life = DataService.GetActiveLife(player)
-	if life then
+	if life and not canSeeLife(viewer, player) then
+		info.Private = true
+	elseif life then
 		info.LifeName = life.Name
 		info.Age = life.Age
 		info.StageName = LifeStages.Get(life.Stage).DisplayName
@@ -11737,10 +12649,11 @@ local function memberInfo(party, player: Player)
 	return info
 end
 
-function PartyService.State(party)
+-- The circle as `viewer` sees it (privacy settings apply per viewer).
+function PartyService.State(party, viewer: Player)
 	local members = {}
 	for _, member in ipairs(party.Members) do
-		table.insert(members, memberInfo(party, member))
+		table.insert(members, memberInfo(party, member, viewer))
 	end
 	return {
 		Id = party.Id,
@@ -11748,15 +12661,14 @@ function PartyService.State(party)
 		Members = members,
 		MaxMembers = PartyService.MaxMembers,
 		EventActive = party.Event ~= nil,
-		EventCooldown = math.max(0, math.ceil(PartyService.EventCooldown - (now() - party.LastEventAt))),
-		RevealCooldown = math.max(0, math.ceil(PartyService.RevealCooldown - (now() - party.LastRevealAt))),
+		EventCooldown = math.ceil(circleWait(party, eventWait)),
+		RevealCooldown = math.ceil(circleWait(party, revealWait)),
 	}
 end
 
 local function broadcast(party)
-	local state = PartyService.State(party)
 	for _, member in ipairs(party.Members) do
-		Net.Fire("PartyUpdate", member, state)
+		Net.Fire("PartyUpdate", member, PartyService.State(party, member))
 	end
 end
 
@@ -11815,7 +12727,18 @@ local function removeFromParty(player: Player, reason: string?)
 	broadcast(party)
 end
 
+-- Ignored invites count as declines for RequestGuard.
+local function expireInvites()
+	for id, invite in pairs(invites) do
+		if invite.Expires < now() then
+			invites[id] = nil
+			inviteGuard:Declined(invite.From, invite.To)
+		end
+	end
+end
+
 function PartyService.Invite(player: Player, targetUserId: any)
+	expireInvites()
 	local target = findPlayer(targetUserId)
 	if not target then
 		return false, "NotHere"
@@ -11833,10 +12756,24 @@ function PartyService.Invite(player: Player, targetUserId: any)
 	if party and #party.Members >= PartyService.MaxMembers then
 		return false, "PartyFull"
 	end
+	local waiting = 0
 	for _, invite in pairs(invites) do
-		if invite.From == player and invite.To == target and invite.Expires > now() then
+		if invite.From == player and invite.To == target then
 			return false, "AlreadyInvited"
 		end
+		if invite.To == target then
+			waiting += 1
+		end
+	end
+	if not SettingsService.CanView(target, "Requests", RevealService.Relation(target, player)) then
+		return false, "NotAccepting"
+	end
+	local allowed, why, seconds = inviteGuard:Check(player, target)
+	if not allowed then
+		return false, why, seconds
+	end
+	if waiting >= PartyService.MaxPendingInvites then
+		return false, "TheyHaveInvites"
 	end
 	counters.Invite += 1
 	local id = "inv" .. counters.Invite
@@ -11854,17 +12791,22 @@ function PartyService.Respond(player: Player, inviteId: any, accept: any)
 		return false, "NoInvite"
 	end
 	invites[inviteId] = nil
+	local from = invite.From
 	if invite.Expires < now() then
+		if accept ~= true then
+			inviteGuard:Declined(from, player)
+		end
 		return false, "Expired"
 	end
-	local from = invite.From
 	if not from.Parent then
 		return false, "NotHere"
 	end
 	if accept ~= true then
+		inviteGuard:Declined(from, player)
 		notify(from, displayName(player) .. " declined your invite.")
 		return true, { Joined = false }
 	end
+	inviteGuard:Accepted(from, player)
 	local party = partyOf[from]
 	if party and #party.Members >= PartyService.MaxMembers then
 		return false, "PartyFull"
@@ -11874,7 +12816,7 @@ function PartyService.Respond(player: Player, inviteId: any, accept: any)
 	end
 	if not party then
 		counters.Party += 1
-		party = { Id = "circle" .. counters.Party, Leader = from, Members = { from }, LastEventAt = -math.huge, LastRevealAt = -math.huge, Recent = {} }
+		party = { Id = "circle" .. counters.Party, Leader = from, Members = { from }, Recent = {} }
 		parties[party.Id] = party
 		partyOf[from] = party
 	end
@@ -11959,17 +12901,19 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 	if party.Event then
 		return false, "EventActive"
 	end
-	local wait = PartyService.EventCooldown - (now() - party.LastEventAt)
+	local wait = circleWait(party, eventWait)
 	if wait > 0 then
 		return false, "Cooldown", math.ceil(wait)
 	end
 	local lives = {}
+	local lifeOf = {} -- [voter] = { Slot, Seed }: the life they're voting with
 	for _, member in ipairs(party.Members) do
 		local life = activeLife(member)
 		if not life then
 			return false, "NotEveryoneReady", displayName(member)
 		end
 		table.insert(lives, life)
+		lifeOf[member] = { Slot = DataService.Get(member).ActiveSlot, Seed = life.Seed }
 	end
 	local eligible = PartyService.EligibleScenarios(lives)
 	local scenario
@@ -12002,6 +12946,7 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 		Id = counters.Event,
 		Scenario = scenario,
 		Voters = table.clone(party.Members),
+		LifeOf = lifeOf,
 		Votes = {},
 		Locked = {},
 		StartedBy = player,
@@ -12071,8 +13016,10 @@ function PartyService.Vote(player: Player, eventId: any, choiceId: any)
 	for voter, choice in pairs(event.Votes) do
 		votes[tostring(voter.UserId)] = choice
 	end
-	for _, member in ipairs(party.Members) do
-		Net.Fire("GroupVote", member, { EventId = event.Id, Votes = votes })
+	for _, voter in ipairs(event.Voters) do
+		if partyOf[voter] == party then
+			Net.Fire("GroupVote", voter, { EventId = event.Id, Votes = votes })
+		end
 	end
 	local everyone = true
 	for _, voter in ipairs(event.Voters) do
@@ -12096,7 +13043,6 @@ function resolveEvent(party)
 		return
 	end
 	party.Event = nil
-	party.LastEventAt = now()
 	table.insert(party.Recent, event.Scenario.Id)
 	if #party.Recent > 4 then
 		table.remove(party.Recent, 1)
@@ -12132,17 +13078,31 @@ function resolveEvent(party)
 	local choice = scenario.ChoiceById[choiceId]
 	local outcomeIndex = Consequences.RollOutcome(choice.Effects, rng) -- shared fate
 
-	local members = table.clone(party.Members)
+	-- Only the players who were asked to vote and are still in the circle.
+	local members = {}
+	for _, voter in ipairs(event.Voters) do
+		if partyOf[voter] == party then
+			table.insert(members, voter)
+		end
+	end
+	-- How each member appears in the others' lives: their life's name if
+	-- "My life stats" lets the other member see it, otherwise their display name.
 	local lifeNames = {}
 	for _, member in ipairs(members) do
 		local life = DataService.GetActiveLife(member)
 		lifeNames[member] = if life then life.Name else displayName(member)
 	end
+	local function nameIn(viewer: Player, other: Player): string
+		return if canSeeLife(viewer, other) then lifeNames[other] else displayName(other)
+	end
 	for _, member in ipairs(members) do
-		local result
-		DataService.Update(member, function(d)
+		local result, skipped = nil, false
+		local applied, err = pcall(DataService.Update, member, function(d)
 			local life = d.Slots[d.ActiveSlot]
-			if type(life) ~= "table" or life.Completed then
+			local votedWith = event.LifeOf[member]
+			-- Still the same life they voted with, and it still qualifies.
+			if type(life) ~= "table" or life.Completed or not votedWith or d.ActiveSlot ~= votedWith.Slot or life.Seed ~= votedWith.Seed or not Conditions.Check(life, scenario.Requires) or not Conditions.Check(life, choice.Requires) then
+				skipped = true
 				return
 			end
 			local memberRng = Random.new((life.Seed + #life.Decisions * 31 + event.Id * 7) % 2147483646 + 1)
@@ -12151,7 +13111,8 @@ function resolveEvent(party)
 			local others = {}
 			for _, other in ipairs(members) do
 				if other ~= member then
-					table.insert(others, lifeNames[other])
+					local shownAs = nameIn(member, other)
+					table.insert(others, shownAs)
 					local existing = nil
 					for _, person in ipairs(life.People) do
 						if person.PlayerUserId == other.UserId then
@@ -12161,7 +13122,7 @@ function resolveEvent(party)
 					if existing then
 						Consequences.ChangeBond(existing, 5, summary)
 					else
-						local added = People.AddNamed(life, "Friend", lifeNames[other], other.UserId, 70)
+						local added = People.AddNamed(life, "Friend", shownAs, other.UserId, 70)
 						if added then
 							table.insert(summary.LifeChanges, ("🤝 %s (%s) is now in your People"):format(added.Name, displayName(other)))
 						end
@@ -12175,6 +13136,7 @@ function resolveEvent(party)
 			summary.Applied.Wealth = nil
 			local coins = CoinRewards.Grant(d, Config.GroupEventCoins)
 			d.Lifetime.GroupDecisions += 1
+			d.Cooldowns.GroupEvent = os.time() -- per player: re-forming the circle doesn't skip it
 			result = {
 				Coins = coins,
 				EventId = event.Id,
@@ -12195,8 +13157,13 @@ function resolveEvent(party)
 				BondChanges = summary.BondChanges,
 			}
 		end)
-		if result and member.Parent then
+		if not applied then
+			-- One member's problem never stops the others getting their result.
+			warn(("[PartyService] Couldn't apply group event %s to %s: %s"):format(scenario.Id, member.Name, tostring(err)))
+		elseif result and member.Parent then
 			Net.Fire("GroupEventResult", member, result)
+		elseif skipped and member.Parent then
+			notify(member, "Your life changed during the vote, so this group decision didn't apply to you.", "Warning")
 		end
 	end
 	PartyService.EventResolved:Fire(party, scenario, choiceId, outcomeIndex)
@@ -12233,11 +13200,13 @@ function PartyService.StartReveal(player: Player)
 	if not party then
 		return false, "NoParty"
 	end
-	local wait = PartyService.RevealCooldown - (now() - party.LastRevealAt)
+	local wait = circleWait(party, revealWait)
 	if wait > 0 then
 		return false, "Cooldown", math.ceil(wait)
 	end
-	party.LastRevealAt = now()
+	for _, member in ipairs(party.Members) do
+		revealUsedAt[member.UserId] = now()
+	end
 	counters.Reveal += 1
 	for _, viewer in ipairs(party.Members) do
 		local cards = {}
@@ -12259,6 +13228,17 @@ function PartyService.StartReveal(player: Player)
 end
 
 -- ===== Joining friends in other servers =====
+-- For tests: let everyone take part in group events and reveals again straight away.
+function PartyService._clearCooldowns()
+	table.clear(revealUsedAt)
+	for _, player in ipairs(Players:GetPlayers()) do
+		DataService.Update(player, function(d)
+			d.Cooldowns.GroupEvent = 0
+		end)
+	end
+end
+PartyService._inviteGuard = inviteGuard
+
 local function looksLikeJobId(value: any): boolean
 	return type(value) == "string" and #value <= 64 and value:match("^[%w%-]+$") ~= nil
 end
@@ -12297,7 +13277,7 @@ function PartyService.Start()
 	Net.Handle("JoinFriendServer", PartyService.JoinFriendServer)
 	Net.Handle("GetPartyState", function(player)
 		local party = partyOf[player]
-		return true, if party then PartyService.State(party) else false
+		return true, if party then PartyService.State(party, player) else false
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		removeFromParty(player)
@@ -12307,15 +13287,12 @@ function PartyService.Start()
 			end
 		end
 	end)
-	-- Tidy expired invites.
+	-- Tidy expired invites (an ignored invite counts as a decline).
 	task.spawn(function()
 		while true do
 			task.wait(30)
-			for id, invite in pairs(invites) do
-				if invite.Expires < now() then
-					invites[id] = nil
-				end
-			end
+			expireInvites()
+			inviteGuard:Prune()
 		end
 	end)
 end
@@ -12324,7 +13301,7 @@ return PartyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="78">
+        <Item class="ModuleScript" referent="82">
           <Properties>
             <string name="Name">PlotService</string>
             <string name="Source"><![CDATA[--[[
@@ -12337,6 +13314,9 @@ return PartyService
 
 	Plot models carry attributes OwnerUserId and OwnerName for the client.
 	PlotService.PlotOf(player) -> plot model?
+	A house is rebuilt at most once every MinRebuildSeconds, however it was
+	asked for: equipping and unequipping things quickly is merged into one
+	rebuild (every rebuild is sent to every player in the server).
 ]]
 
 local Players = game:GetService("Players")
@@ -12349,9 +13329,12 @@ local Homes = require(script.Parent.Parent.World.Homes)
 local PlotService = {}
 PlotService.Priority = 19
 PlotService.RefreshSeconds = 3
+PlotService.MinRebuildSeconds = 1
 
 local owners: { [Player]: Model } = {}
 local keys: { [Model]: string } = {}
+local builtAt: { [Model]: number } = {}
+local queued: { [Model]: boolean } = {}
 
 local function plots(): { Model }
 	local world = WorldService.Folder()
@@ -12411,6 +13394,27 @@ function PlotService.Refresh(player: Player)
 	Homes.Build(plot, spec)
 	registerSpots(plot)
 	keys[plot] = spec.Key
+	builtAt[plot] = os.clock()
+end
+
+-- Refresh now, or once MinRebuildSeconds have passed since the last rebuild.
+function PlotService.RequestRefresh(player: Player)
+	local plot = owners[player]
+	if not plot or queued[plot] then
+		return
+	end
+	local wait = PlotService.MinRebuildSeconds - (os.clock() - (builtAt[plot] or -math.huge))
+	if wait <= 0 then
+		PlotService.Refresh(player)
+		return
+	end
+	queued[plot] = true
+	task.delay(wait, function()
+		queued[plot] = nil
+		if owners[player] == plot then
+			PlotService.Refresh(player)
+		end
+	end)
 end
 
 function PlotService.Assign(player: Player): Model?
@@ -12436,6 +13440,7 @@ function PlotService.Release(player: Player)
 	end
 	owners[player] = nil
 	keys[plot] = nil
+	builtAt[plot] = nil
 	unregisterSpots(plot)
 	Homes.Clear(plot)
 	Homes.ResetSign(plot)
@@ -12471,9 +13476,7 @@ function PlotService.Start()
 		end
 	end
 	Players.PlayerRemoving:Connect(PlotService.Release)
-	ShopService.EquipmentChanged:Connect(function(player)
-		PlotService.Refresh(player)
-	end)
+	ShopService.EquipmentChanged:Connect(PlotService.RequestRefresh)
 	-- Lives change through many systems (choices, events, group decisions),
 	-- so houses are compared on a short timer; rebuilding only happens when
 	-- something visible changed.
@@ -12482,7 +13485,7 @@ function PlotService.Start()
 			task.wait(PlotService.RefreshSeconds)
 			for player in pairs(owners) do
 				if player.Parent then
-					local ok, err = pcall(PlotService.Refresh, player)
+					local ok, err = pcall(PlotService.RequestRefresh, player)
 					if not ok then
 						warn("[PlotService] " .. tostring(err))
 					end
@@ -12496,7 +13499,7 @@ return PlotService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="79">
+        <Item class="ModuleScript" referent="83">
           <Properties>
             <string name="Name">ProfileService</string>
             <string name="Source"><![CDATA[--[[
@@ -12534,13 +13537,7 @@ ProfileService.Priority = 27
 local count = Achievements.Count
 
 -- Same relationship rules as Life Reveal comparisons (circle members count as friends).
-local function relation(viewer: Player, target: Player): string
-	if viewer == target then
-		return "Self"
-	end
-	local circle = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
-	return if circle or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
-end
+local relation = RevealService.Relation
 
 function ProfileService.Build(viewer: Player, target: Player)
 	local data = DataService.Get(target)
@@ -12635,7 +13632,7 @@ return ProfileService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="80">
+        <Item class="ModuleScript" referent="84">
           <Properties>
             <string name="Name">ProgressService</string>
             <string name="Source"><![CDATA[--[[
@@ -12841,7 +13838,7 @@ return ProgressService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="81">
+        <Item class="ModuleScript" referent="85">
           <Properties>
             <string name="Name">RevealService</string>
             <string name="Source"><![CDATA[--[[
@@ -12895,13 +13892,21 @@ function RevealService.AreFriends(a: Player, b: Player): boolean
 	return value
 end
 
+-- "Self", "Friend" (Roblox friends, or members of the same Life Circle) or "Stranger".
+function RevealService.Relation(viewer: Player, target: Player): string
+	if viewer == target then
+		return "Self"
+	end
+	local circle = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
+	return if circle or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
+end
+
 function RevealService.CardFor(viewer: Player, target: Player)
 	local data = DataService.Get(target)
 	if not data then
 		return nil
 	end
-	local partyFriend = RevealService.ExtraFriendCheck ~= nil and RevealService.ExtraFriendCheck(viewer, target)
-	local relation = if viewer == target then "Self" elseif partyFriend or RevealService.AreFriends(viewer, target) then "Friend" else "Stranger"
+	local relation = RevealService.Relation(viewer, target)
 	local entry = {
 		UserId = target.UserId,
 		DisplayName = target.DisplayName or target.Name,
@@ -12972,7 +13977,7 @@ return RevealService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="82">
+        <Item class="ModuleScript" referent="86">
           <Properties>
             <string name="Name">SettingsService</string>
             <string name="Source"><![CDATA[--[[
@@ -13008,6 +14013,7 @@ SettingsService.PrivacySchema = {
 	ShareStats = { Kind = "OneOf", Options = SHARE_OPTIONS },
 	ShareReveals = { Kind = "OneOf", Options = SHARE_OPTIONS },
 	ShareHistory = { Kind = "OneOf", Options = SHARE_OPTIONS },
+	Requests = { Kind = "OneOf", Options = SHARE_OPTIONS }, -- trade requests and circle invites
 }
 
 local function applyPartial(player: Player, field: string, input: any, schema)
@@ -13026,7 +14032,8 @@ local function applyPartial(player: Player, field: string, input: any, schema)
 	return true, clean
 end
 
--- Used by multiplayer systems (Phase 6) before revealing someone's stats.
+-- Used by multiplayer systems before revealing someone's stats, and before
+-- passing on a trade request or circle invite (field "Requests").
 -- relation: "Self" | "Friend" | "Stranger"
 function SettingsService.CanView(owner: Player, field: string, relation: string): boolean
 	if relation == "Self" then
@@ -13060,7 +14067,7 @@ return SettingsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="83">
+        <Item class="ModuleScript" referent="87">
           <Properties>
             <string name="Name">ShopService</string>
             <string name="Source"><![CDATA[--[[
@@ -13194,7 +14201,7 @@ return ShopService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="84">
+        <Item class="ModuleScript" referent="88">
           <Properties>
             <string name="Name">StatService</string>
             <string name="Source"><![CDATA[--[[
@@ -13262,7 +14269,7 @@ return StatService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="85">
+        <Item class="ModuleScript" referent="89">
           <Properties>
             <string name="Name">StoreService</string>
             <string name="Source"><![CDATA[--[[
@@ -13402,14 +14409,23 @@ function StoreService.ProcessReceipt(receipt)
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 	if table.find(data.ProcessedReceipts, receipt.PurchaseId) then
-		return Enum.ProductPurchaseDecision.PurchaseGranted -- already granted earlier
+		-- Granted earlier. Confirm only once that grant is safely saved: if the
+		-- earlier save failed, Roblox asks again and we try the save again.
+		if DataService.SaveNow(player) then
+			return Enum.ProductPurchaseDecision.PurchaseGranted
+		end
+		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
-	DataService.Update(player, function(d)
+	local updated = DataService.Update(player, function(d)
 		d.Coins += product.Coins
 		d.Lifetime.CoinsBought += product.Coins
 		table.insert(d.ProcessedReceipts, receipt.PurchaseId)
 		TableUtil.TrimArray(d.ProcessedReceipts, Config.MaxProcessedReceipts)
 	end)
+	if not updated then
+		-- They're leaving and their final save has started: grant it on their next join.
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
 	if not DataService.SaveNow(player) then
 		-- Keep the in-memory grant (the receipt id blocks a double grant if
 		-- Roblox retries in this session), but don't confirm until it's saved.
@@ -13514,7 +14530,7 @@ return StoreService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="86">
+        <Item class="ModuleScript" referent="90">
           <Properties>
             <string name="Name">TradeService</string>
             <string name="Source"><![CDATA[--[[
@@ -13525,6 +14541,9 @@ return StoreService
 
 	Flow (every step checked on the server):
 	  1. TradeRequestSend(userId) → the other player gets a request (30 s).
+	     Requests follow the receiver's "Requests" privacy setting, and after
+	     a "no" (or an ignored request) the same sender has to wait before
+	     asking that player again (Lib/RequestGuard).
 	  2. TradeRespond(requestId, true) opens a trade window for both.
 	  3. TradeSetOffer(sessionId, { itemIds }) — up to MaxItems you own that
 	     the other player doesn't. Any change un-readies BOTH players and
@@ -13532,10 +14551,19 @@ return StoreService
 	  4. TradeReady(sessionId, version, true) — you lock in the exact version
 	     you saw, so nobody can switch items after you agree. When both are
 	     ready a short countdown runs; either player can still cancel.
-	  5. The server re-checks everything (both still here, own the items,
-	     can receive them), swaps both inventories in one step with no
-	     yielding in between, records the trade id in both profiles (a trade
-	     is applied at most once) and saves both players immediately.
+	  5. The server re-checks everything, then finishes the trade so that it
+	     happens completely or not at all, even if the server crashes:
+	       a. both profiles record the trade as pending (nothing moves yet)
+	          and both are SAVED;
+	       b. one record in the trade ledger (Lib/TradeLedger) marks it
+	          Committed: this is the moment the trade happens;
+	       c. both inventories change, the pending note is removed and the
+	          trade id is kept in ProcessedTrades (applied at most once).
+	     If a save in (a) fails, nothing is exchanged. If the server stops
+	     after (a), the next time each player joins the ledger is checked:
+	     a Committed trade is finished for them, anything else is cancelled
+	     (and the ledger then refuses a late commit), so both sides always
+	     end up agreeing.
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -13547,26 +14575,38 @@ local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Catalog = require(Shared.Data.Catalog)
 local TableUtil = require(Shared.Util.TableUtil)
+local Config = require(Shared.Config)
 
 local Server = script.Parent.Parent
 local Validate = require(Server.Lib.Validate)
+local RequestGuard = require(Server.Lib.RequestGuard)
+local TradeLedger = require(Server.Lib.TradeLedger)
 local DataService = require(script.Parent.DataService)
 local ShopService = require(script.Parent.ShopService)
+local SettingsService = require(script.Parent.SettingsService)
+local RevealService = require(script.Parent.RevealService)
 
 local TradeService = {}
 TradeService.Priority = 28
 TradeService.MaxItems = 6
 TradeService.RequestSeconds = 30
 TradeService.RequestCooldown = 8
+TradeService.MaxPendingRequests = 3 -- trade requests one player can have waiting at once
 TradeService.CountdownSeconds = 3
 TradeService.MaxLog = 20
+TradeService.LedgerAttempts = 4
+TradeService.LedgerRetryDelay = 2
+TradeService.ResolveRetries = 40 -- background attempts when the ledger can't be reached
+TradeService.ResolveRetryDelay = 15
 TradeService.Completed = Signal.new() -- (playerA, playerB, tradeId)
 
 local requests = {}
 local sessions = {}
 local sessionOf: { [Player]: any } = {}
 local lastRequest: { [Player]: number } = {}
+local requestGuard = RequestGuard.new()
 local counter = 0
+local ledger: any = nil -- the trade ledger DataStore
 
 local function nextId(prefix: string): string
 	counter += 1
@@ -13588,6 +14628,17 @@ end
 
 local function other(session, player: Player): Player
 	return if session.A == player then session.B else session.A
+end
+
+local function hasPending(player: Player): boolean
+	local data = DataService.Get(player)
+	return data ~= nil and type(data.PendingTrades) == "table" and next(data.PendingTrades) ~= nil
+end
+
+local function ledgerOptions(attempts: number?)
+	return { Attempts = attempts or TradeService.LedgerAttempts, RetryDelay = TradeService.LedgerRetryDelay, BeforeCall = function()
+		DataService.WaitForBudget(Enum.DataStoreRequestType.UpdateAsync)
+	end }
 end
 
 local function itemInfo(ids: { string })
@@ -13612,6 +14663,7 @@ local function stateFor(session, player: Player)
 		MyReady = session.Ready[player] == true,
 		TheirReady = session.Ready[them] == true,
 		Countdown = session.CountdownEnds and math.max(0, math.ceil(session.CountdownEnds - os.clock())) or nil,
+		Finishing = session.Executing == true or nil,
 	}
 end
 
@@ -13646,7 +14698,19 @@ function TradeService.SessionOf(player: Player)
 end
 
 -- ===== Requests =====
+-- An ignored request counts as a "no" for RequestGuard.
+local function expireRequests()
+	local now = os.clock()
+	for id, request in pairs(requests) do
+		if now > request.Expires then
+			requests[id] = nil
+			requestGuard:Declined(request.From, request.To)
+		end
+	end
+end
+
 function TradeService.Request(player: Player, targetUserId: number)
+	expireRequests()
 	local target = playerById(targetUserId)
 	if not target or target == player then
 		return false, "NotHere"
@@ -13657,12 +14721,34 @@ function TradeService.Request(player: Player, targetUserId: number)
 	if sessionOf[player] then
 		return false, "AlreadyTrading"
 	end
-	if sessionOf[target] then
+	if hasPending(player) then
+		return false, "TradeFinishing"
+	end
+	if sessionOf[target] or hasPending(target) then
 		return false, "TheyAreTrading"
 	end
 	local now = os.clock()
 	if lastRequest[player] and now - lastRequest[player] < TradeService.RequestCooldown then
 		return false, "Cooldown"
+	end
+	local waiting = 0
+	for _, request in pairs(requests) do
+		if request.From == player and request.To == target then
+			return false, "AlreadyAsked"
+		end
+		if request.To == target then
+			waiting += 1
+		end
+	end
+	if not SettingsService.CanView(target, "Requests", RevealService.Relation(target, player)) then
+		return false, "NotAccepting"
+	end
+	local allowed, why, seconds = requestGuard:Check(player, target)
+	if not allowed then
+		return false, why, seconds
+	end
+	if waiting >= TradeService.MaxPendingRequests then
+		return false, "TheyHaveRequests"
 	end
 	lastRequest[player] = now
 	local id = nextId("tr")
@@ -13679,17 +14765,25 @@ function TradeService.Respond(player: Player, requestId: string, accept: boolean
 	requests[requestId] = nil
 	local from = request.From
 	if os.clock() > request.Expires then
+		if not accept then
+			requestGuard:Declined(from, player)
+		end
 		return false, "Expired"
 	end
 	if not accept then
+		requestGuard:Declined(from, player)
 		Net.Fire("Notify", from, { Title = "🔄 Trade", Text = name(player) .. " declined your trade request.", Kind = "Info" })
 		return true, "Declined"
 	end
+	requestGuard:Accepted(from, player)
 	if not from.Parent then
 		return false, "NotHere"
 	end
 	if sessionOf[player] or sessionOf[from] then
 		return false, "AlreadyTrading"
+	end
+	if hasPending(player) or hasPending(from) then
+		return false, "TradeFinishing"
 	end
 	local session = { Id = nextId("ts"), A = from, B = player, Offers = { [from] = {}, [player] = {} }, Ready = {}, Version = 1 }
 	sessions[session.Id] = session
@@ -13736,6 +14830,9 @@ function TradeService.SetOffer(player: Player, sessionId: string, itemIds: any)
 	if not session or sessionOf[player] ~= session or session.Done then
 		return false, "NoTrade"
 	end
+	if session.Executing then
+		return false, "Finishing"
+	end
 	if type(itemIds) ~= "table" or #itemIds > TradeService.MaxItems then
 		return false, "TooMany"
 	end
@@ -13779,53 +14876,203 @@ local function applySide(d, gives: { string }, gets: { string }, tradeId: string
 	TableUtil.TrimArray(d.TradeLog, TradeService.MaxLog)
 end
 
+-- (a) Remember the trade in a profile without moving anything yet.
+local function markPending(player: Player, tradeId: string, gives: { string }, gets: { string }, with: Player): boolean
+	return (DataService.Update(player, function(d)
+		d.PendingTrades[tradeId] = { With = with.UserId, WithName = name(with), Gives = table.clone(gives), Gets = table.clone(gets), Time = os.time() }
+	end))
+end
+
+local function dropPending(player: Player?, tradeId: string)
+	if player then
+		DataService.Update(player, function(d)
+			d.PendingTrades[tradeId] = nil
+		end)
+	end
+end
+
+-- (c) Apply this player's side of a committed trade (once) and forget the note.
+-- Returns true if their inventory changed here.
+local function finishSide(player: Player?, tradeId: string): boolean
+	if not player then
+		return false
+	end
+	local applied = false
+	DataService.Update(player, function(d)
+		local pending = d.PendingTrades[tradeId]
+		if type(pending) == "table" and not table.find(d.ProcessedTrades, tradeId) then
+			applySide(d, pending.Gives or {}, pending.Gets or {}, tradeId, pending.WithName or "another player")
+			applied = true
+		end
+		d.PendingTrades[tradeId] = nil
+	end)
+	if applied then
+		ShopService.EquipmentChanged:Fire(player)
+	end
+	return applied
+end
+
+local function saveBoth(a: Player, b: Player): (boolean, boolean)
+	local results, left = {}, 2
+	for i, player in ipairs({ a, b }) do
+		task.spawn(function()
+			results[i] = DataService.SaveNow(player)
+			left -= 1
+		end)
+	end
+	while left > 0 do
+		task.wait()
+	end
+	return results[1] == true, results[2] == true
+end
+
+-- Finishes a decided trade for whichever of the two players are in this server
+-- now. Anyone who has left gets their side on their next join (Reconcile).
+local function settle(tradeId: string, decision: string, userA: number, userB: number)
+	local a, b = playerById(userA), playerById(userB)
+	if decision == "Committed" then
+		finishSide(a, tradeId)
+		finishSide(b, tradeId)
+		for _, player in ipairs({ a, b }) do
+			if player then
+				task.spawn(function()
+					if not DataService.SaveNow(player) then
+						warn("[TradeService] Save after trade " .. tradeId .. " failed for " .. player.Name .. "; the next autosave will try again")
+					end
+				end)
+			end
+		end
+	else
+		dropPending(a, tradeId)
+		dropPending(b, tradeId)
+	end
+end
+
+-- Keeps asking the ledger when it couldn't be reached during a trade.
+local function resolveLater(tradeId: string, userA: number, userB: number)
+	for _ = 1, TradeService.ResolveRetries do
+		task.wait(TradeService.ResolveRetryDelay)
+		local decision = TradeLedger.Decide(ledger, tradeId, "Committed", ledgerOptions(1))
+		if decision then
+			settle(tradeId, decision, userA, userB)
+			for _, userId in ipairs({ userA, userB }) do
+				local player = playerById(userId)
+				if player then
+					Net.Fire("Notify", player, if decision == "Committed"
+						then { Title = "✅ Trade complete!", Text = "Your trade has finished saving.", Kind = "Important" }
+						else { Title = "🔄 Trade cancelled", Text = "The trade couldn't be finished, so nothing was exchanged.", Kind = "Info" })
+				end
+			end
+			return
+		end
+	end
+	-- Still unreachable: both saves hold the trade, and it's settled when they next join.
+end
+
 function TradeService.Execute(session)
 	local a, b = session.A, session.B
-	if session.Done or not a.Parent or not b.Parent then
+	if session.Done or session.Executing then
+		return false, "Busy"
+	end
+	if not a.Parent or not b.Parent then
 		close(session, "A player left.")
 		return false, "Gone"
 	end
-	local giveA, giveB = session.Offers[a], session.Offers[b]
+	local giveA, giveB = table.clone(session.Offers[a]), table.clone(session.Offers[b])
 	if #giveA + #giveB == 0 then
 		return false, "Empty"
 	end
 	local okA, reasonA = TradeService.CheckOffer(a, b, giveA)
 	local okB, reasonB = TradeService.CheckOffer(b, a, giveB)
-	if not okA or not okB then
+	if not okA or not okB or hasPending(a) or hasPending(b) then
 		session.Ready = {}
 		cancelCountdown(session)
 		broadcast(session)
-		return false, reasonA or reasonB
+		return false, reasonA or reasonB or "TradeFinishing"
 	end
+	session.Executing = true
+	cancelCountdown(session)
+	broadcast(session)
 	local tradeId = HttpService:GenerateGUID(false)
-	local dataA, dataB = DataService.Get(a), DataService.Get(b)
-	if table.find(dataA.ProcessedTrades, tradeId) or table.find(dataB.ProcessedTrades, tradeId) then
-		return false, "Duplicate"
+
+	-- (a) Both saves hold the trade before anything moves.
+	local marked = markPending(a, tradeId, giveA, giveB, b) and markPending(b, tradeId, giveB, giveA, a)
+	local savedA, savedB = false, false
+	if marked then
+		savedA, savedB = saveBoth(a, b)
 	end
-	-- Both inventories change together: no yields between these two updates.
-	DataService.Update(a, function(d)
-		applySide(d, giveA, giveB, tradeId, name(b))
-	end)
-	DataService.Update(b, function(d)
-		applySide(d, giveB, giveA, tradeId, name(a))
-	end)
+	if not (marked and savedA and savedB and a.Parent and b.Parent) then
+		dropPending(playerById(a.UserId), tradeId)
+		dropPending(playerById(b.UserId), tradeId)
+		session.Executing = false
+		close(session, if a.Parent and b.Parent then "Roblox's save servers didn't answer in time, so nothing was exchanged. Please try again." else "A player left, so nothing was exchanged.")
+		return false, "NotSaved"
+	end
+
+	-- (b) One ledger record decides it, once and for all.
+	local decision = TradeLedger.Decide(ledger, tradeId, "Committed", ledgerOptions())
+	session.Executing = false
+	if decision == nil then
+		close(session, "Your trade is saved and will finish as soon as Roblox's save servers answer.")
+		task.spawn(resolveLater, tradeId, a.UserId, b.UserId)
+		return false, "Pending"
+	end
+
+	-- (c) Apply it (or forget it) on both sides.
+	settle(tradeId, decision, a.UserId, b.UserId)
+	if decision ~= "Committed" then
+		close(session, "The trade was cancelled, so nothing was exchanged.")
+		return false, "Cancelled"
+	end
 	close(session, "Trade complete!", true)
-	for _, player in ipairs({ a, b }) do
-		ShopService.EquipmentChanged:Fire(player)
-		task.spawn(function()
-			if not DataService.SaveNow(player) then
-				warn("[TradeService] Save after trade " .. tradeId .. " failed for " .. player.Name .. "; it will be saved with the next autosave")
-			end
-		end)
-	end
 	TradeService.Completed:Fire(a, b, tradeId)
 	return true, tradeId
+end
+
+--[[
+	On join: settles trades this player's save still holds from a session
+	that didn't finish them (a crash, or the ledger was unreachable).
+	Committed → their side is applied now; anything else is cancelled, and
+	the "Cancelled" record stops the other server from committing it later.
+]]
+function TradeService.Reconcile(player: Player)
+	for _ = 1, TradeService.ResolveRetries do
+		local data = DataService.Get(player)
+		if not data or not player.Parent or next(data.PendingTrades) == nil then
+			return
+		end
+		local unresolved = false
+		for tradeId in pairs(table.clone(data.PendingTrades)) do
+			local decision = TradeLedger.Decide(ledger, tradeId, "Cancelled", ledgerOptions())
+			if DataService.Get(player) ~= data then
+				return -- they left meanwhile; their next join tries again
+			end
+			if decision == "Committed" then
+				if finishSide(player, tradeId) then
+					Net.Fire("Notify", player, { Title = "✅ Trade complete!", Text = "A trade from your last visit has finished.", Kind = "Important" })
+				end
+			elseif decision == "Cancelled" then
+				dropPending(player, tradeId)
+				Net.Fire("Notify", player, { Title = "🔄 Trade cancelled", Text = "A trade from your last visit didn't finish, so nothing was exchanged.", Kind = "Info" })
+			else
+				unresolved = true
+			end
+		end
+		if not unresolved then
+			DataService.SaveNow(player)
+			return
+		end
+		task.wait(TradeService.ResolveRetryDelay)
+	end
 end
 
 function TradeService.SetReady(player: Player, sessionId: string, version: any, ready: any)
 	local session = sessions[sessionId]
 	if not session or sessionOf[player] ~= session or session.Done then
 		return false, "NoTrade"
+	end
+	if session.Executing then
+		return false, "Finishing"
 	end
 	if version ~= session.Version then
 		return false, "Changed" -- the offer changed since you looked
@@ -13857,14 +15104,23 @@ function TradeService.Cancel(player: Player, sessionId: any)
 	if not session or (sessionId ~= nil and session.Id ~= sessionId) then
 		return false, "NoTrade"
 	end
+	if session.Executing then
+		return false, "Finishing"
+	end
 	close(session, name(player) .. " cancelled the trade.")
 	return true
 end
 
 function TradeService.Init()
+	ledger = DataService.GetStore(Config.TradeStoreName)
+	DataService.ProfileLoaded:Connect(function(player, data)
+		if type(data.PendingTrades) == "table" and next(data.PendingTrades) ~= nil then
+			task.spawn(TradeService.Reconcile, player)
+		end
+	end)
 	Players.PlayerRemoving:Connect(function(player)
 		local session = sessionOf[player]
-		if session then
+		if session and not session.Executing then
 			close(session, name(player) .. " left the server.")
 		end
 		for id, request in pairs(requests) do
@@ -13908,13 +15164,27 @@ function TradeService.Start()
 	Net.Handle("TradeCancel", function(player, sessionId)
 		return TradeService.Cancel(player, Validate.Id(sessionId, 16))
 	end)
+	-- Tidy ignored requests now and then.
+	task.spawn(function()
+		while true do
+			task.wait(30)
+			expireRequests()
+			requestGuard:Prune()
+		end
+	end)
+end
+
+-- For tests.
+TradeService._requestGuard = requestGuard
+TradeService._ledger = function()
+	return ledger
 end
 
 return TradeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="87">
+        <Item class="ModuleScript" referent="91">
           <Properties>
             <string name="Name">WorldService</string>
             <string name="Source"><![CDATA[--[[
@@ -13930,6 +15200,10 @@ return TradeService
 	        offering it), or in your own home for home spots,
 	      - then Actions.World checks age, career, unlocks, money and the
 	        2-actions-per-decision budget (shared with the People panel).
+	  • rewards that depend on where you stand (world actions, talking to
+	    people, district visits, Memory Stars) also need a believable trip
+	    since the last one (Lib/TravelCheck), so teleporting around town
+	    doesn't collect them all in seconds. Respawning starts afresh.
 
 	Hooks set by other services (avoids circular requires):
 	  WorldService.NPCPosition(npcId) -> Vector3?      (NPCService)
@@ -13952,6 +15226,7 @@ local NPCs = require(Shared.Data.NPCs)
 
 local Server = script.Parent.Parent
 local Validate = require(Server.Lib.Validate)
+local TravelCheck = require(Server.Lib.TravelCheck)
 local Town = require(Server.World.Town)
 
 local LifeService = require(script.Parent.LifeService)
@@ -13973,6 +15248,14 @@ end
 
 local world: Folder? = nil
 local spotParts: { [string]: { BasePart } } = {}
+local travel = TravelCheck.new()
+
+-- True if `player` could have travelled to `position` since their last
+-- position-checked reward (and records it). Used by CollectibleService too.
+function WorldService.CheckTravel(player: Player, position: Vector3): boolean
+	return travel:Allow(player, position)
+end
+WorldService._travel = travel -- for tests
 
 function WorldService.Folder(): Folder?
 	return world
@@ -14059,6 +15342,9 @@ function WorldService.Use(player: Player, spotId: string, npcId: string?)
 			return false, "TooFar"
 		end
 	end
+	if not travel:Allow(player, position) then
+		return false, "TooFast"
+	end
 	local ok, result = LifeService.WorldAction(player, spotId, extra)
 	if ok then
 		DataService.Update(player, function(d)
@@ -14091,6 +15377,9 @@ function WorldService.Talk(player: Player, npcId: string)
 	if not position or not npcPosition or (npcPosition - position).Magnitude > WorldService.MaxNPCDistance then
 		return false, "TooFar"
 	end
+	if not travel:Allow(player, position) then
+		return false, "TooFast"
+	end
 	ProgressService.Mark(player, "NPCsTalked", npcId)
 	return true
 end
@@ -14104,7 +15393,7 @@ function WorldService.CheckVisits()
 			local districtId = World.DistrictAt(position.X, position.Z)
 			local life = data.Slots[data.ActiveSlot]
 			local stage = World.StageOf(if type(life) == "table" then life else nil)
-			if districtId and not data.Lifetime.DistrictsVisited[districtId] and World.IsUnlocked(districtId, stage) then
+			if districtId and not data.Lifetime.DistrictsVisited[districtId] and World.IsUnlocked(districtId, stage) and travel:Allow(player, position) then
 				ProgressService.Mark(player, "DistrictsVisited", districtId)
 			end
 		end
@@ -14161,6 +15450,19 @@ function WorldService.Init()
 end
 
 function WorldService.Start()
+	-- A new character (spawning, respawning) starts the travel check afresh.
+	local function watch(player: Player)
+		player.CharacterAdded:Connect(function()
+			travel:Reset(player)
+		end)
+	end
+	Players.PlayerAdded:Connect(watch)
+	for _, player in ipairs(Players:GetPlayers()) do
+		watch(player)
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		travel:Reset(player)
+	end)
 	Net.Handle("WorldAction", function(player, spotId, npcId)
 		local id = Validate.Id(spotId, 32)
 		if not id then
@@ -14195,11 +15497,11 @@ return WorldService
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="88">
+      <Item class="Folder" referent="92">
         <Properties>
           <string name="Name">World</string>
         </Properties>
-        <Item class="ModuleScript" referent="89">
+        <Item class="ModuleScript" referent="93">
           <Properties>
             <string name="Name">Builder</string>
             <string name="Source"><![CDATA[--[[
@@ -14804,11 +16106,11 @@ return B
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="90">
+        <Item class="Folder" referent="94">
           <Properties>
             <string name="Name">Districts</string>
           </Properties>
-          <Item class="ModuleScript" referent="91">
+          <Item class="ModuleScript" referent="95">
             <Properties>
               <string name="Name">CareerRow</string>
               <string name="Source"><![CDATA[--[[
@@ -14939,7 +16241,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="92">
+          <Item class="ModuleScript" referent="96">
             <Properties>
               <string name="Name">Downtown</string>
               <string name="Source"><![CDATA[--[[
@@ -15078,7 +16380,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="93">
+          <Item class="ModuleScript" referent="97">
             <Properties>
               <string name="Name">Harbour</string>
               <string name="Source"><![CDATA[--[[
@@ -15199,7 +16501,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="94">
+          <Item class="ModuleScript" referent="98">
             <Properties>
               <string name="Name">Hospital</string>
               <string name="Source"><![CDATA[--[[
@@ -15267,7 +16569,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="95">
+          <Item class="ModuleScript" referent="99">
             <Properties>
               <string name="Name">Park</string>
               <string name="Source"><![CDATA[--[[
@@ -15387,7 +16689,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="96">
+          <Item class="ModuleScript" referent="100">
             <Properties>
               <string name="Name">Plaza</string>
               <string name="Source"><![CDATA[--[[
@@ -15474,7 +16776,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="97">
+          <Item class="ModuleScript" referent="101">
             <Properties>
               <string name="Name">Residential</string>
               <string name="Source"><![CDATA[--[[
@@ -15551,7 +16853,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="98">
+          <Item class="ModuleScript" referent="102">
             <Properties>
               <string name="Name">School</string>
               <string name="Source"><![CDATA[--[[
@@ -15647,7 +16949,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="99">
+          <Item class="ModuleScript" referent="103">
             <Properties>
               <string name="Name">University</string>
               <string name="Source"><![CDATA[--[[
@@ -15723,7 +17025,7 @@ end
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="100">
+        <Item class="ModuleScript" referent="104">
           <Properties>
             <string name="Name">Homes</string>
             <string name="Source"><![CDATA[--[[
@@ -15736,6 +17038,8 @@ end
 	  • drive: the equipped car, or the life's own car;
 	  • garden: the equipped pet; inside: the equipped centrepiece;
 	  • inside: "Rest at home" (sofa) and "Have a family dinner" (table) spots.
+	With Privacy → "My life stats" set to Nobody, the house doesn't show the
+	life (always the family home and only the equipped cosmetics).
 
 	Homes.SpecFor(player, data) -> spec (with spec.Key to detect changes)
 	Homes.Build(plotModel, spec) -> house model
@@ -15792,7 +17096,11 @@ local function activeLife(data)
 end
 
 function Homes.SpecFor(player: Player, data)
-	local life = activeLife(data)
+	-- Everyone in the server sees your house. With "My life stats" set to
+	-- Nobody it doesn't show your life (no mansion or sports car): it's the
+	-- family home, with only the cosmetics you've equipped.
+	local private = type(data.Privacy) == "table" and data.Privacy.ShareStats == "Nobody"
+	local life = if private then nil else activeLife(data)
 	local equipped = data.Inventory and data.Inventory.Equipped or {}
 	local tier
 	if not life or life.Age < 19 then
@@ -15826,9 +17134,10 @@ function Homes.SpecFor(player: Player, data)
 		Pet = pet and pet.Icon or nil,
 		Furniture = furniture and furniture.Icon or nil,
 		Owner = player.DisplayName or player.Name,
-		LifeName = life and life.Name or nil,
 	}
-	spec.Key = table.concat({ spec.Tier, spec.Style, car and (car.Shape .. car.Color) or "-", spec.Pet or "-", spec.Furniture or "-", spec.Owner, spec.LifeName or "-" }, "|")
+	-- Server-side only (PlotService compares it); never put on the model,
+	-- which every client can read.
+	spec.Key = table.concat({ spec.Tier, spec.Style, car and (car.Shape .. car.Color) or "-", spec.Pet or "-", spec.Furniture or "-", spec.Owner }, "|")
 	return spec
 end
 
@@ -15862,7 +17171,7 @@ function Homes.Build(plot: Model, spec)
 	Homes.Clear(plot)
 	local base = plot:FindFirstChild("Base") :: BasePart
 	local house = B.Model(plot, "House")
-	house:SetAttribute("Key", spec.Key)
+	house:SetAttribute("Style", spec.Style)
 	local tier = Homes.Tiers[spec.Tier] or Homes.Tiers.Family
 	local style = Homes.Styles[spec.Style] or Homes.Styles.Default
 	-- The plot's Base faces the street (-Z). The house sits at the back left,
@@ -15924,7 +17233,7 @@ return Homes
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="101">
+        <Item class="ModuleScript" referent="105">
           <Properties>
             <string name="Name">Town</string>
             <string name="Source"><![CDATA[--[[
@@ -16138,23 +17447,23 @@ return Town
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="102">
+  <Item class="StarterPlayer" referent="106">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="103">
+    <Item class="StarterPlayerScripts" referent="107">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="104">
+      <Item class="Folder" referent="108">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="Folder" referent="105">
+        <Item class="Folder" referent="109">
           <Properties>
             <string name="Name">Controllers</string>
           </Properties>
-          <Item class="ModuleScript" referent="106">
+          <Item class="ModuleScript" referent="110">
             <Properties>
               <string name="Name">AchievementsController</string>
               <string name="Source"><![CDATA[--[[
@@ -16423,7 +17732,7 @@ return AchievementsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="107">
+          <Item class="ModuleScript" referent="111">
             <Properties>
               <string name="Name">AmbienceController</string>
               <string name="Source"><![CDATA[--[[
@@ -16557,7 +17866,7 @@ return AmbienceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="108">
+          <Item class="ModuleScript" referent="112">
             <Properties>
               <string name="Name">AudioController</string>
               <string name="Source"><![CDATA[--[[
@@ -16667,7 +17976,7 @@ return AudioController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="109">
+          <Item class="ModuleScript" referent="113">
             <Properties>
               <string name="Name">CollectiblesController</string>
               <string name="Source"><![CDATA[--[[
@@ -16724,7 +18033,8 @@ function CollectiblesController.Collect(starId: string)
 		AudioController.Play("Positive")
 		Explore.ShowCard("✨ Memory Star found!", ("%d of %d found · +%d 🪙"):format(result.Found, result.Total, result.Coins) .. (if result.Found == result.Total then "\n🌟 You found them all!" else ""), nil, "Result")
 	elseif result ~= "AlreadyFound" then
-		Explore.ShowCard("✨ Memory Star", if result == "TooFar" then "Get a little closer." else "Couldn't collect it right now.", nil, "Problem")
+		local why = if result == "TooFar" then "Get a little closer." elseif result == "Locked" then "This part of town hasn't opened for your life yet." elseif result == "TooFast" then "Catch your breath for a moment, then try again." else "Couldn't collect it right now."
+		Explore.ShowCard("✨ Memory Star", why, nil, "Problem")
 	end
 	CollectiblesController.Refresh()
 	return ok, result
@@ -16753,7 +18063,7 @@ return CollectiblesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="110">
+          <Item class="ModuleScript" referent="114">
             <Properties>
               <string name="Name">ControlsController</string>
               <string name="Source"><![CDATA[--[[
@@ -16803,7 +18113,7 @@ return ControlsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="111">
+          <Item class="ModuleScript" referent="115">
             <Properties>
               <string name="Name">DailyController</string>
               <string name="Source"><![CDATA[--[[
@@ -16928,7 +18238,7 @@ return DailyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="112">
+          <Item class="ModuleScript" referent="116">
             <Properties>
               <string name="Name">DataController</string>
               <string name="Source"><![CDATA[--[[
@@ -17018,7 +18328,7 @@ return DataController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="113">
+          <Item class="ModuleScript" referent="117">
             <Properties>
               <string name="Name">DayNightController</string>
               <string name="Source"><![CDATA[--[[
@@ -17135,7 +18445,7 @@ return DayNightController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="114">
+          <Item class="ModuleScript" referent="118">
             <Properties>
               <string name="Name">DecisionController</string>
               <string name="Source"><![CDATA[--[[
@@ -18108,7 +19418,7 @@ return DecisionController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="115">
+          <Item class="ModuleScript" referent="119">
             <Properties>
               <string name="Name">DialogueController</string>
               <string name="Source"><![CDATA[--[[
@@ -18249,7 +19559,7 @@ return DialogueController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="116">
+          <Item class="ModuleScript" referent="120">
             <Properties>
               <string name="Name">DoorsController</string>
               <string name="Source"><![CDATA[--[[
@@ -18333,7 +19643,7 @@ return DoorsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="117">
+          <Item class="ModuleScript" referent="121">
             <Properties>
               <string name="Name">ExploreController</string>
               <string name="Source"><![CDATA[--[[
@@ -18866,7 +20176,7 @@ return ExploreController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="118">
+          <Item class="ModuleScript" referent="122">
             <Properties>
               <string name="Name">FinanceController</string>
               <string name="Source"><![CDATA[--[[
@@ -19079,7 +20389,7 @@ return FinanceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="119">
+          <Item class="ModuleScript" referent="123">
             <Properties>
               <string name="Name">FriendsController</string>
               <string name="Source"><![CDATA[--[[
@@ -19174,6 +20484,9 @@ local function inCircle(userId: number): boolean
 end
 
 local function memberSummary(m): string
+	if m.Private then
+		return "Keeps their life private"
+	end
 	if not m.LifeName then
 		return "No life yet"
 	end
@@ -19362,7 +20675,7 @@ return FriendsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="120">
+          <Item class="ModuleScript" referent="124">
             <Properties>
               <string name="Name">FutureController</string>
               <string name="Source"><![CDATA[--[[
@@ -19632,7 +20945,7 @@ return FutureController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="121">
+          <Item class="ModuleScript" referent="125">
             <Properties>
               <string name="Name">GatesController</string>
               <string name="Source"><![CDATA[--[[
@@ -19756,7 +21069,7 @@ return GatesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="122">
+          <Item class="ModuleScript" referent="126">
             <Properties>
               <string name="Name">GraphicsController</string>
               <string name="Source"><![CDATA[--[[
@@ -19820,7 +21133,7 @@ return GraphicsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="123">
+          <Item class="ModuleScript" referent="127">
             <Properties>
               <string name="Name">HUDController</string>
               <string name="Source"><![CDATA[--[[
@@ -20160,7 +21473,7 @@ return HUDController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="124">
+          <Item class="ModuleScript" referent="128">
             <Properties>
               <string name="Name">HelpController</string>
               <string name="Source"><![CDATA[--[[
@@ -20282,7 +21595,7 @@ return HelpController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="125">
+          <Item class="ModuleScript" referent="129">
             <Properties>
               <string name="Name">InventoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -20444,7 +21757,7 @@ return InventoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="126">
+          <Item class="ModuleScript" referent="130">
             <Properties>
               <string name="Name">LeaderboardController</string>
               <string name="Source"><![CDATA[--[[
@@ -20544,7 +21857,9 @@ local function renderList(column, width: number)
 			end)
 		end
 	end
-	if result.You == nil and scope == "Global" and #result.Entries > 0 then
+	if result.Hidden and scope == "Global" then
+		Create.Label({ Name = "HiddenNote", Text = "You're hidden from global boards (Settings → Privacy → My life stats).", TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999, Parent = list })
+	elseif result.You == nil and scope == "Global" and #result.Entries > 0 then
 		Create.Label({ Text = "You're not in the top " .. #result.Entries .. " yet. Keep living!", TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999, Parent = list })
 	end
 end
@@ -20608,7 +21923,7 @@ return LeaderboardController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="127">
+          <Item class="ModuleScript" referent="131">
             <Properties>
               <string name="Name">LifeHistoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -20875,7 +22190,7 @@ return LifeHistoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="128">
+          <Item class="ModuleScript" referent="132">
             <Properties>
               <string name="Name">LifestyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -21011,7 +22326,7 @@ return LifestyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="129">
+          <Item class="ModuleScript" referent="133">
             <Properties>
               <string name="Name">LoadingController</string>
               <string name="Source"><![CDATA[--[[
@@ -21024,6 +22339,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Net = require(ReplicatedStorage:WaitForChild("Shared").Net)
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 local Create = require(UILib.Create)
@@ -21131,8 +22447,15 @@ function LoadingController.Init()
 end
 
 function LoadingController.Start()
+	local serverStatus = nil
+	Net.OnEvent("LoadStatus", function(text)
+		if type(text) == "string" and not LoadingController.Done then
+			serverStatus = text
+			status.Text = text
+		end
+	end)
 	task.delay(20, function()
-		if not LoadingController.Done then
+		if not LoadingController.Done and not serverStatus then
 			status.Text = "Still loading… if this takes much longer, try rejoining."
 		end
 	end)
@@ -21150,7 +22473,7 @@ return LoadingController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="130">
+          <Item class="ModuleScript" referent="134">
             <Properties>
               <string name="Name">MapController</string>
               <string name="Source"><![CDATA[--[[
@@ -21361,7 +22684,7 @@ return MapController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="131">
+          <Item class="ModuleScript" referent="135">
             <Properties>
               <string name="Name">MenuController</string>
               <string name="Source"><![CDATA[--[[
@@ -21407,7 +22730,7 @@ local slotMode = "Continue" -- "Continue" | "New"
 local busy = false
 
 local ERRORS = {
-	BadName = "Names must be 2–20 characters.",
+	BadName = "Names must be 2–20 characters, without < or >.",
 	NameFiltered = "That name isn't allowed. Please try another!",
 	SlotInUse = "That slot already has a life in it.",
 	RateLimited = "Slow down a moment, then try again.",
@@ -22074,7 +23397,7 @@ return MenuController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="132">
+          <Item class="ModuleScript" referent="136">
             <Properties>
               <string name="Name">NotificationController</string>
               <string name="Source"><![CDATA[--[[
@@ -22255,7 +23578,7 @@ return NotificationController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="133">
+          <Item class="ModuleScript" referent="137">
             <Properties>
               <string name="Name">PartyController</string>
               <string name="Source"><![CDATA[--[[
@@ -22302,6 +23625,9 @@ local ERRORS = {
 	NotHere = "That player isn't in this server any more.",
 	PartyFull = "That circle is full (4 players max).",
 	AlreadyInvited = "You've already invited them.",
+	NotAccepting = "They aren't accepting circle invites right now.",
+	TooSoon = "They said no a moment ago. You can ask again in a little while.",
+	TheyHaveInvites = "They already have a few invites waiting. Try again soon.",
 	AlreadyMember = "They're already in your circle.",
 	Expired = "That invite has expired.",
 	NoInvite = "That invite is no longer valid.",
@@ -22632,7 +23958,7 @@ return PartyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="134">
+          <Item class="ModuleScript" referent="138">
             <Properties>
               <string name="Name">PeopleController</string>
               <string name="Source"><![CDATA[--[[
@@ -22846,7 +24172,7 @@ return PeopleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="135">
+          <Item class="ModuleScript" referent="139">
             <Properties>
               <string name="Name">ProfileController</string>
               <string name="Source"><![CDATA[--[[
@@ -22969,7 +24295,7 @@ return ProfileController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="136">
+          <Item class="ModuleScript" referent="140">
             <Properties>
               <string name="Name">RevealController</string>
               <string name="Source"><![CDATA[--[[
@@ -23785,7 +25111,7 @@ return RevealController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="137">
+          <Item class="ModuleScript" referent="141">
             <Properties>
               <string name="Name">SettingsController</string>
               <string name="Source"><![CDATA[--[[
@@ -23945,7 +25271,7 @@ return SettingsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="138">
+          <Item class="ModuleScript" referent="142">
             <Properties>
               <string name="Name">SettingsMenu</string>
               <string name="Source"><![CDATA[--[[
@@ -24062,6 +25388,21 @@ local function render()
 		end })
 	end
 
+	Create.Label({
+		Text = "Leaderboards show your totals (lives lived, achievements, richest life, best streak, Memory Stars) to everyone, and your house on Oak Street shows how your life is going, unless “My life stats” is Nobody.",
+		TextSize = Theme.TextSize.Small,
+		TextColor3 = Theme.Color.TextFaint,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = nextOrder(),
+		Parent = column,
+	})
+
+	section(column, "🤝  WHO CAN SEND ME REQUESTS", nextOrder())
+	Components.Selector({ Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+		SettingsController.SetPrivacy("Requests", v)
+	end })
+
 	saveLabel = Create.Label({
 		Text = "✓ Changes save automatically",
 		TextSize = Theme.TextSize.Small,
@@ -24107,7 +25448,7 @@ return SettingsMenu
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="139">
+          <Item class="ModuleScript" referent="143">
             <Properties>
               <string name="Name">ShopController</string>
               <string name="Source"><![CDATA[--[[
@@ -24543,7 +25884,7 @@ return ShopController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="140">
+          <Item class="ModuleScript" referent="144">
             <Properties>
               <string name="Name">ShowcaseController</string>
               <string name="Source"><![CDATA[--[[
@@ -24641,7 +25982,7 @@ return ShowcaseController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="141">
+          <Item class="ModuleScript" referent="145">
             <Properties>
               <string name="Name">StyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -24716,7 +26057,7 @@ return StyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="142">
+          <Item class="ModuleScript" referent="146">
             <Properties>
               <string name="Name">TradeController</string>
               <string name="Source"><![CDATA[--[[
@@ -24758,6 +26099,12 @@ local ERRORS = {
 	AlreadyTrading = "You're already in a trade.",
 	TheyAreTrading = "They're already trading with someone.",
 	Cooldown = "Wait a few seconds before sending another request.",
+	AlreadyAsked = "You've already asked them. They have 30 seconds to answer.",
+	NotAccepting = "They aren't accepting trade requests right now.",
+	TooSoon = "They said no a moment ago. You can ask again in a little while.",
+	TheyHaveRequests = "They already have a few trade requests waiting. Try again soon.",
+	TradeFinishing = "Your last trade is still being saved. Try again in a moment.",
+	Finishing = "The trade is being saved, so it can't be changed now.",
 	NoRequest = "That trade request has expired.",
 	Expired = "That trade request has expired.",
 	NotOwned = "You don't own that item any more.",
@@ -24835,7 +26182,7 @@ local function render()
 		return
 	end
 	handle.Clear()
-	handle.Subtitle.Text = if state.Countdown then ("Trading in %d…"):format(state.Countdown) else "Both players must press Ready"
+	handle.Subtitle.Text = if state.Finishing then "💾 Saving the trade on both accounts…" elseif state.Countdown then ("Trading in %d…"):format(state.Countdown) else "Both players must press Ready"
 	local scroll = handle.Scroll
 	local sides = Create("Frame", { Name = "Sides", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = scroll })
 	local narrow = UIController.IsNarrow()
@@ -24876,6 +26223,11 @@ local function render()
 
 	local row = Create("Frame", { Name = "Buttons", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 54), LayoutOrder = 4, Parent = scroll })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = row
+	if state.Finishing then
+		-- Both accounts are being saved; nothing can change now.
+		Create.Label({ Name = "Finishing", Text = "💾 Saving the trade on both accounts. This only takes a moment…", FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.TextDim, Size = UDim2.new(1, 0, 1, 0), Parent = row })
+		return
+	end
 	Components.Button({ Name = "ReadyButton", Text = if state.MyReady then "Not ready" else "Ready", Icon = if state.MyReady then "↩️" else "✅", Style = if state.MyReady then "Secondary" else "Primary", Size = UDim2.fromOffset(220, 52), Parent = row, LayoutOrder = 1, OnClick = function()
 		local ok, result = Net.Invoke("TradeReady", state.SessionId, state.Version, not state.MyReady)
 		if not ok then
@@ -24959,7 +26311,7 @@ return TradeController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="143">
+          <Item class="ModuleScript" referent="147">
             <Properties>
               <string name="Name">TrafficController</string>
               <string name="Source"><![CDATA[--[[
@@ -25106,7 +26458,7 @@ return TrafficController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="144">
+          <Item class="ModuleScript" referent="148">
             <Properties>
               <string name="Name">TutorialController</string>
               <string name="Source"><![CDATA[--[[
@@ -25311,7 +26663,7 @@ return TutorialController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="145">
+          <Item class="ModuleScript" referent="149">
             <Properties>
               <string name="Name">UIController</string>
               <string name="Source"><![CDATA[--[[
@@ -25836,7 +27188,7 @@ return UIController
             </Properties>
           </Item>
         </Item>
-        <Item class="LocalScript" referent="146">
+        <Item class="LocalScript" referent="150">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[--[[
@@ -25893,11 +27245,11 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="147">
+        <Item class="Folder" referent="151">
           <Properties>
             <string name="Name">UILib</string>
           </Properties>
-          <Item class="ModuleScript" referent="148">
+          <Item class="ModuleScript" referent="152">
             <Properties>
               <string name="Name">Anim</string>
               <string name="Source"><![CDATA[--[[
@@ -26009,7 +27361,7 @@ return Anim
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="149">
+          <Item class="ModuleScript" referent="153">
             <Properties>
               <string name="Name">Avatar</string>
               <string name="Source"><![CDATA[--[[
@@ -26079,7 +27431,7 @@ return Avatar
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="150">
+          <Item class="ModuleScript" referent="154">
             <Properties>
               <string name="Name">Components</string>
               <string name="Source"><![CDATA[--[[
@@ -26631,7 +27983,7 @@ return Components
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="151">
+          <Item class="ModuleScript" referent="155">
             <Properties>
               <string name="Name">Create</string>
               <string name="Source"><![CDATA[--[[
@@ -26747,7 +28099,7 @@ return Create
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="152">
+          <Item class="ModuleScript" referent="156">
             <Properties>
               <string name="Name">Layout</string>
               <string name="Source"><![CDATA[--[[
@@ -26852,7 +28204,7 @@ return Layout
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="153">
+          <Item class="ModuleScript" referent="157">
             <Properties>
               <string name="Name">Theme</string>
               <string name="Source"><![CDATA[--[[
@@ -26946,13 +28298,13 @@ return Theme
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="154">
+  <Item class="Workspace" referent="158">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
       <bool name="StreamingEnabled">false</bool>
     </Properties>
-    <Item class="Part" referent="155">
+    <Item class="Part" referent="159">
       <Properties>
         <string name="Name">SeaFloor</string>
         <bool name="Anchored">true</bool>
@@ -26982,7 +28334,7 @@ return Theme
         <token name="TopSurface">0</token>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="156">
+    <Item class="SpawnLocation" referent="160">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
