@@ -22,7 +22,8 @@
 	  whose load finishes while the server is closing; long retry waits are
 	  skipped then, so everything fits in Roblox's 30-second window).
 	• Saves requested while another save is running are merged into one.
-	• Replicates a sanitized snapshot to the owning client only (throttled).
+	• Sends the owning client its data once, then only what changed
+	  (Shared/Util/Delta), throttled. Nobody else ever gets it.
 	• Falls back to an in-memory MockDataStore in Studio when API access is off.
 
 	Other services must change data ONLY through DataService.Update(player, fn).
@@ -37,6 +38,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local DataTemplate = require(Shared.Data.DataTemplate)
+local Delta = require(Shared.Util.Delta)
 local TableUtil = require(Shared.Util.TableUtil)
 local Signal = require(Shared.Util.Signal)
 local Net = require(Shared.Net)
@@ -63,7 +65,9 @@ type Entry = {
 	Released: boolean,
 	LockLost: boolean,
 	ReplicationQueued: boolean,
-	SentHistoryKey: string?,
+	Sent: any?, -- what the client was last sent (see Replication)
+	SentSeq: number?,
+	LoadedAt: number,
 	Generation: number, -- bumped by every Update
 	SavedGeneration: number, -- the Generation the last successful save started from
 	LastSaveOk: boolean,
@@ -346,39 +350,71 @@ local function retryRelease(userId: number, job: Release)
 end
 
 -- ===== Replication =====
--- What the owning client is allowed to see. Server-only fields are stripped.
-local function historyKey(data): string
-	local history = data.LifeHistory or {}
-	local last = history[#history]
-	return #history .. ":" .. tostring(last and last.Id or 0)
+--[[
+	What the owning client is allowed to see: everything except the receipt
+	log and each life's RNG seed. The client gets it in two ways:
+	• A full copy: whenever the client asks (GetData, which it does when its
+	  scripts start), or pushed as DataSnapshot(data, seq) if it hasn't asked
+	  within Config.FirstCopyFallback seconds of the profile loading.
+	• DataPatch({ Seq, Ops }): after that, only what changed since the last
+	  thing sent (Shared/Util/Delta). The server keeps a copy of what it last
+	  sent (entry.Sent) to compare with. The client applies patches in Seq
+	  order and asks for a fresh snapshot if one is missing.
+]]
+local function clientView(data)
+	local view = table.clone(data)
+	view.ProcessedReceipts = nil
+	local slots = table.clone(data.Slots)
+	for _, slotId in ipairs(DataTemplate.SlotIds) do
+		local life = slots[slotId]
+		if type(life) == "table" then
+			life = table.clone(life)
+			life.Seed = nil -- never reveal the RNG seed
+			slots[slotId] = life
+		end
+	end
+	view.Slots = slots
+	return view
 end
 
---[[
-	When `omitHistory` is true, LifeHistory (up to ~75 KB) is left out and
-	`HistoryUnchanged = true` is set instead; the client keeps its copy.
-	This keeps the frequent pushes after every decision small.
-]]
-function DataService.Snapshot(player: Player, omitHistory: boolean?)
+-- A full copy for the client. Also becomes the base later patches build on.
+local function fullSnapshot(entry)
+	local snapshot = TableUtil.DeepCopy(clientView(entry.Data))
+	entry.Sent = snapshot -- never changed in place: Delta.Apply copies what it changes
+	entry.SentSeq = (entry.SentSeq or 0) + 1
+	return snapshot, entry.SentSeq
+end
+
+function DataService.Snapshot(player: Player)
 	local entry = entries[player]
 	if not entry then
 		return nil
 	end
-	local snapshot = {}
-	for key, value in pairs(entry.Data) do
-		if key ~= "ProcessedReceipts" and not (omitHistory and key == "LifeHistory") then
-			snapshot[key] = TableUtil.DeepCopy(value)
+	return TableUtil.DeepCopy(clientView(entry.Data))
+end
+
+local function sendChanges(player: Player, entry)
+	if not entry.Sent then
+		-- The client asks for its first full copy itself (GetData) as soon as
+		-- its scripts start, so don't send a second one. If it hasn't asked
+		-- after Config.FirstCopyFallback seconds, send one anyway.
+		if os.clock() - entry.LoadedAt >= Config.FirstCopyFallback then
+			Net.Fire("DataSnapshot", player, fullSnapshot(entry))
 		end
+		return
 	end
-	if omitHistory then
-		snapshot.HistoryUnchanged = true
+	local ops = Delta.Diff(entry.Sent, clientView(entry.Data))
+	if #ops == 0 then
+		return
 	end
-	for _, slotId in ipairs(DataTemplate.SlotIds) do
-		local life = snapshot.Slots[slotId]
-		if type(life) == "table" then
-			life.Seed = nil -- never reveal the RNG seed
-		end
+	local sent = Delta.Apply(entry.Sent, ops)
+	if not sent then -- can't happen (the ops were made from entry.Sent), but never send a broken patch
+		Net.Fire("DataSnapshot", player, fullSnapshot(entry))
+		return
 	end
-	return snapshot
+	entry.Sent = sent
+	entry.SentSeq += 1
+	Net.Fire("DataPatch", player, { Seq = entry.SentSeq, Ops = ops })
 end
 
 local function replicate(player: Player)
@@ -391,10 +427,7 @@ local function replicate(player: Player)
 		entry.ReplicationQueued = false
 		if entries[player] == entry and player.Parent then
 			DataService.Changed:Fire(player)
-			local key = historyKey(entry.Data)
-			local omit = entry.SentHistoryKey == key
-			entry.SentHistoryKey = key
-			Net.Fire("DataSnapshot", player, DataService.Snapshot(player, omit))
+			sendChanges(player, entry)
 		end
 	end)
 end
@@ -508,6 +541,7 @@ local function onPlayerAdded(player: Player)
 		Released = false,
 		LockLost = false,
 		ReplicationQueued = false,
+		LoadedAt = os.clock(),
 		Generation = if unsaved then 1 else 0,
 		SavedGeneration = 0,
 		LastSaveOk = not unsaved,
@@ -524,7 +558,11 @@ local function onPlayerAdded(player: Player)
 	end
 
 	DataService.ProfileLoaded:Fire(player, data)
-	replicate(player)
+	task.delay(Config.FirstCopyFallback, function()
+		if entries[player] == entry and player.Parent and not entry.Sent then
+			sendChanges(player, entry)
+		end
+	end)
 end
 
 local function onPlayerRemoving(player: Player)
@@ -609,10 +647,10 @@ function DataService.Start()
 			return false, "NotLoaded"
 		end
 		local entry = entries[player]
-		if entry then
-			entry.SentHistoryKey = historyKey(entry.Data)
+		if not entry then
+			return false, "NotLoaded"
 		end
-		return true, DataService.Snapshot(player)
+		return true, fullSnapshot(entry)
 	end)
 
 	task.spawn(function()

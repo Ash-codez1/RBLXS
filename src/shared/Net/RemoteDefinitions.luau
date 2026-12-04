@@ -11,8 +11,9 @@
 
 return {
 	Events = {
-		-- Data replication (S->C): full sanitized snapshot of the player's own profile.
-		DataSnapshot = {},
+		-- Data replication (S->C), the player's own profile only (see DataService):
+		DataSnapshot = {}, -- (data, seq) all of it
+		DataPatch = {}, -- { Seq, Ops } just what changed since seq - 1 (Shared/Util/Delta)
 		-- Loading screen status while the server waits for a save (S->C): text
 		LoadStatus = {},
 		-- Notifications / toasts (S->C): { Title, Text, Kind }

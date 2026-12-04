@@ -30,7 +30,7 @@ local Avatar = require(UILib.Avatar)
 local FriendsController = {}
 FriendsController.Priority = 50
 
-local frame: CanvasGroup
+local frame: Frame
 local elsewhere = nil -- cached list of friends in other servers
 local busy = false
 local stateAt = os.clock() -- when the circle's state (and its cooldowns) arrived

@@ -51,7 +51,7 @@ return function(H)
 			gui = client.game.Players.LocalPlayer.PlayerGui,
 		}
 		function app.screen(screenName: string)
-			return app.gui.CYL_Main.Root:FindFirstChild(screenName)
+			return H.screen(app.gui, screenName)
 		end
 		function app.button(root, text: string)
 			return H.find(root, function(d)

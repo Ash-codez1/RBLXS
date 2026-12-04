@@ -28,7 +28,7 @@ local ShopController = require(script.Parent.ShopController)
 local InventoryController = {}
 InventoryController.Priority = 52
 
-local frame: CanvasGroup
+local frame: Frame
 local busy = false
 
 local ERRORS = {
@@ -141,8 +141,8 @@ function InventoryController.Init()
 end
 
 function InventoryController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Inventory" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Inventory" and DataController.Touches(changed, "Inventory", "Coins") then
 			render()
 		end
 	end)

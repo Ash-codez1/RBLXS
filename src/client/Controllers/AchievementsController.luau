@@ -31,7 +31,7 @@ local UIController = require(script.Parent.UIController)
 local AchievementsController = {}
 AchievementsController.Priority = 62
 
-local frame: CanvasGroup
+local frame: Frame
 local tab = "Achievements"
 local category: string? = nil
 
@@ -248,8 +248,10 @@ function AchievementsController.Init()
 end
 
 function AchievementsController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Achievements" then
+	DataController.Changed:Connect(function(_, changed)
+		-- Progress can come from almost anywhere in the save, but not from settings,
+		-- privacy, the tutorial or the notification inbox.
+		if UIController.Current() == "Achievements" and DataController.Touches(changed, "Achievements", "Challenges", "Collectibles", "Daily", "Lifetime", "Inventory", "Slots", "LifeHistory", "Coins") then
 			AchievementsController.Render()
 		end
 	end)

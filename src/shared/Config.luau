@@ -64,6 +64,7 @@ Config.DefaultRateLimit = { Rate = 4, Burst = 8 }
 
 -- ===== Replication =====
 Config.ReplicationThrottle = 0.15 -- min seconds between data pushes to a client
+Config.FirstCopyFallback = 8 -- push a full copy if the client hasn't asked for one (GetData) by then
 
 -- ===== Credits (shown on the Credits screen; edit freely) =====
 Config.Credits = {

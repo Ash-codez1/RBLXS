@@ -3,7 +3,8 @@
 	Areas of Lifeville that open later in life (World.Districts UnlockStage,
 	World.Locks) are surrounded by walls tagged CYL_Lock. They are invisible
 	and walk-through on the server; on your client, the ones you haven't
-	unlocked yet become shimmering walls with "🔒 Opens in …" signs.
+	unlocked yet become shimmering walls with "🔒 Opens in …" signs
+	(plain see-through walls on Low graphics, which are cheaper to draw).
 	(The server still refuses actions there, whatever a client does.)
 	If you're standing inside an area that's locked for your life (e.g. you
 	started a new life while Downtown), you're taken back to the Plaza.
@@ -19,10 +20,12 @@ local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 
 local DataController = require(script.Parent.DataController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local GatesController = {}
 GatesController.Priority = 57
 GatesController.PlazaSpawn = Vector3.new(0, 4, 32)
+GatesController.LabelDistance = 160 -- studs: "Opens in …" signs aren't drawn further away
 
 local lastStage: number? = nil
 
@@ -45,6 +48,7 @@ local function label(wall: BasePart, face)
 		gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 		gui.PixelsPerStud = 6
 		gui.LightInfluence = 0
+		gui.MaxDistance = GatesController.LabelDistance
 		gui.Parent = wall
 		local text = Instance.new("TextLabel")
 		text.Name = "Label"
@@ -71,6 +75,7 @@ function GatesController.Apply(wall: BasePart, currentStage: number)
 	local open = currentStage >= info.UnlockStage
 	wall.CanCollide = not open
 	wall.Transparency = if open then 1 else 0.55
+	wall.Material = if GraphicsController.IsLow() then Enum.Material.SmoothPlastic else Enum.Material.ForceField
 	local text = ("🔒 %s · %s"):format(info.Name, World.UnlockText(info.UnlockStage))
 	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right }) do
 		local horizontalFace = face == Enum.NormalId.Front or face == Enum.NormalId.Back
@@ -112,6 +117,11 @@ function GatesController.Start()
 	end)
 	CollectionService:GetInstanceAddedSignal("CYL_Lock"):Connect(function(wall)
 		GatesController.Apply(wall, stage())
+	end)
+	GraphicsController.Changed:Connect(function()
+		for _, wall in ipairs(CollectionService:GetTagged("CYL_Lock")) do
+			GatesController.Apply(wall, stage())
+		end
 	end)
 end
 

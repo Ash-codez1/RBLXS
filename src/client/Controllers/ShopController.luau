@@ -36,7 +36,7 @@ local StyleController = require(script.Parent.StyleController)
 local ShopController = {}
 ShopController.Priority = 51
 
-local frame: CanvasGroup
+local frame: Frame
 local category: string? = nil -- nil = All
 local query = ""
 local storeInfo = nil
@@ -159,12 +159,11 @@ function openItem(item)
 	Create.Label({ Text = "✨ Cosmetic only: it never changes your life's choices, stats or money.", TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = scroll })
 	local d = data()
 	local function refresh()
+		-- The grid redraws itself when the purchase reaches this copy of the
+		-- data (DataController.Changed below), so only the item panel is redone.
 		task.wait(0.25)
 		if handle.IsOpen() then
 			openItem(item)
-		end
-		if UIController.Current() == "Shop" then
-			renderGrid()
 		end
 	end
 	local buttonProps = { Size = UDim2.new(1, 0, 0, 54), LayoutOrder = 10, Parent = scroll }
@@ -264,11 +263,35 @@ local function openCoins()
 end
 
 -- ===== Grid =====
+-- Every card of the current tab is built once (renderGrid); typing in the
+-- search box only shows and hides them (applySearch), so nothing is rebuilt
+-- per keystroke.
+local cards: { [string]: GuiObject } = {}
+local noMatch: GuiObject? = nil
+
+local function applySearch()
+	local matches = {}
+	for _, item in ipairs(Catalog.Search(query, category)) do
+		matches[item.Id] = true
+	end
+	local shown = 0
+	for id, card in pairs(cards) do
+		card.Visible = matches[id] == true
+		if card.Visible then
+			shown += 1
+		end
+	end
+	if noMatch then
+		noMatch.Visible = shown == 0
+	end
+end
+
 function renderGrid()
 	if not grid then
 		return
 	end
 	Create.Clear(grid)
+	table.clear(cards)
 	local narrow = UIController.IsNarrow()
 	local layout = grid:FindFirstChildOfClass("UIGridLayout")
 	local columns = if narrow then 2 else 5
@@ -277,7 +300,7 @@ function renderGrid()
 	if layout then
 		layout.CellSize = UDim2.fromOffset(cellWidth, 176)
 	end
-	local items = Catalog.Search(query, category)
+	local items = Catalog.Search("", category)
 	table.sort(items, function(a, b)
 		local ra, rb = Catalog.Rarities[a.Rarity].Order, Catalog.Rarities[b.Rarity].Order
 		if ra ~= rb then
@@ -305,10 +328,10 @@ function renderGrid()
 			end
 			openItem(item)
 		end)
+		cards[item.Id] = card
 	end
-	if #items == 0 then
-		Create.Label({ Text = "Nothing matches that search.", TextColor3 = Theme.Color.TextDim, Size = UDim2.fromOffset(300, 40), LayoutOrder = 1, Parent = grid })
-	end
+	noMatch = Create.Label({ Name = "NoMatch", Text = "Nothing matches that search.", TextColor3 = Theme.Color.TextDim, Size = UDim2.fromOffset(300, 40), LayoutOrder = 0, Visible = false, Parent = grid })
+	applySearch()
 end
 
 local function hasStoreItems(): boolean
@@ -354,7 +377,7 @@ local function render()
 	search:GetPropertyChangedSignal("Text"):Connect(function()
 		if search.Text ~= query then
 			query = search.Text
-			renderGrid()
+			applySearch()
 		end
 	end)
 	if hasStore then
@@ -420,8 +443,8 @@ function ShopController.Init()
 end
 
 function ShopController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Shop" and grid then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Shop" and grid and DataController.Touches(changed, "Inventory", "Coins", "Passes") then
 			-- Update prices/owned state and the coin balance without losing the search box.
 			renderGrid()
 			local header = frame:FindFirstChild("Header")

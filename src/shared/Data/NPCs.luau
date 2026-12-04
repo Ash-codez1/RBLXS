@@ -216,6 +216,16 @@ NPCs.Walkers = {
 	{ Id = "Walker6", Name = "Ruth", Role = "Retired teacher", Icon = "🌸", Looks = { Skin = SKIN[6], Shirt = "#B5838D", Pants = "#6D6875", Hair = "#FFFFFF", HairStyle = "Bun" }, Line = "I taught half this town to read, you know." },
 }
 
+-- Roblox's default R15 animations. Each player's own device plays them
+-- (NPCAnimController), only for people near its camera.
+NPCs.Animations = {
+	Idle = "rbxassetid://507766666",
+	Walk = "rbxassetid://507777826",
+	Wave = "rbxassetid://507770239",
+	Point = "rbxassetid://507770453",
+	Dance = "rbxassetid://507771019",
+}
+
 NPCs.ById = {}
 for _, npc in ipairs(NPCs.List) do
 	NPCs.ById[npc.Id] = npc

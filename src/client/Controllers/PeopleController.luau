@@ -198,8 +198,8 @@ function PeopleController.Init()
 end
 
 function PeopleController.Start()
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() and not busy then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and not busy and DataController.LifeChanged(changed) then
 			render()
 		end
 	end)

@@ -29,7 +29,7 @@ local RevealController = require(script.Parent.RevealController)
 local LifeHistoryController = {}
 LifeHistoryController.Priority = 48
 
-local frame: CanvasGroup
+local frame: Frame
 
 local function history()
 	local data = DataController.Get()
@@ -254,8 +254,8 @@ function LifeHistoryController.Init()
 end
 
 function LifeHistoryController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "LifeHistory" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "LifeHistory" and DataController.Touches(changed, "LifeHistory", "Slots") then
 			render()
 		end
 	end)

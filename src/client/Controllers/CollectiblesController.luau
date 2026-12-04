@@ -3,6 +3,7 @@
 	✨ Memory Stars in Lifeville: stars you've already found are hidden on
 	your screen (their prompt and sparkle switch off), and collecting one
 	asks the server (CollectibleService), which checks you're next to it.
+	On Low graphics no star sparkles (the glowing star is still easy to see).
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -14,6 +15,7 @@ local Collectibles = require(Shared.Data.Collectibles)
 
 local DataController = require(script.Parent.DataController)
 local AudioController = require(script.Parent.AudioController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local CollectiblesController = {}
 CollectiblesController.Priority = 69
@@ -30,7 +32,7 @@ local function apply(star: BasePart)
 	end
 	local sparkle = star:FindFirstChildOfClass("ParticleEmitter")
 	if sparkle then
-		sparkle.Enabled = not found
+		sparkle.Enabled = not found and not GraphicsController.IsLow()
 	end
 end
 
@@ -74,7 +76,12 @@ function CollectiblesController.Init() end
 
 function CollectiblesController.Start()
 	CollectionService:GetInstanceAddedSignal("CYL_Star"):Connect(apply)
-	DataController.Changed:Connect(CollectiblesController.Refresh)
+	DataController.Changed:Connect(function(_, changed)
+		if DataController.Touches(changed, "Collectibles") then
+			CollectiblesController.Refresh()
+		end
+	end)
+	GraphicsController.Changed:Connect(CollectiblesController.Refresh)
 	CollectiblesController.Refresh()
 end
 

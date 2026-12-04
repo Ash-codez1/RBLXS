@@ -75,13 +75,33 @@ local function buildGround(world: Folder)
 	return ground
 end
 
+--[[
+	The water blocks: the sea round the island (out to SeaHalf) and the bay,
+	but not under the land, where it could never be seen and would still
+	cost every device memory and drawing time.
+]]
+Town.SeaHalf = 520
+function Town.SeaBlocks(): { { Centre: Vector3, Size: Vector3 } }
+	local L, S, bay = Town.LandHalf, Town.SeaHalf, Town.BayCorner
+	local height = Town.WaterTop - Town.SeaFloor
+	local y = Town.SeaFloor + height / 2
+	local band = S - L
+	return {
+		{ Centre = Vector3.new(0, y, -(L + band / 2)), Size = Vector3.new(2 * S, height, band) }, -- north
+		{ Centre = Vector3.new(0, y, L + band / 2), Size = Vector3.new(2 * S, height, band) }, -- south
+		{ Centre = Vector3.new(-(L + band / 2), y, 0), Size = Vector3.new(band, height, 2 * L) }, -- west
+		{ Centre = Vector3.new(L + band / 2, y, 0), Size = Vector3.new(band, height, 2 * L) }, -- east
+		{ Centre = Vector3.new((bay + L) / 2, y, (bay + L) / 2), Size = Vector3.new(L - bay, height, L - bay) }, -- the bay
+	}
+end
+
 local function buildSea(world: Folder)
 	local terrain = workspace.Terrain
-	local half = 520
-	local height = Town.WaterTop - Town.SeaFloor
-	pcall(function()
-		terrain:FillBlock(CFrame.new(0, Town.SeaFloor + height / 2, 0), Vector3.new(half * 2, height, half * 2), Enum.Material.Water)
-	end)
+	for _, block in ipairs(Town.SeaBlocks()) do
+		pcall(function()
+			terrain:FillBlock(CFrame.new(block.Centre), block.Size, Enum.Material.Water)
+		end)
+	end
 	-- A sandy slope from the beach into the bay.
 	local coast = world.Ground
 	local run, drop = 18, 8

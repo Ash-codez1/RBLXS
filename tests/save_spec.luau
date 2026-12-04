@@ -665,6 +665,9 @@ return function(H)
 			players[i] = server.addPlayer(7100 + i, "Sep" .. i)
 		end
 		task.wait(0.2)
+		for _, p in ipairs(players) do
+			invoke(server, "GetData", p) -- what each client does first; patches follow
+		end
 		local finished = 0
 		for i, p in ipairs(players) do
 			task.spawn(function()
@@ -693,20 +696,27 @@ return function(H)
 			eq(#d.Slots.Slot1.Decisions, i, "only their own decisions")
 			eq(d.Settings.MusicVolume, i / 10, "own settings")
 			-- Everything sent to this client is about this player only.
-			for _, f in ipairs(server.remote("DataSnapshot").Fired) do
-				if f.Player == p and type(f.Args[1]) == "table" then
-					local json = serde.encode("json", f.Args[1])
-					for j = 1, 5 do
-						if j ~= i then
-							ok(not json:find("Sep Life " .. j, 1, true), ("player %d never receives player %d's data"):format(i, j))
+			for _, remoteName in ipairs({ "DataSnapshot", "DataPatch" }) do
+				for _, f in ipairs(server.remote(remoteName).Fired) do
+					if f.Player == p and type(f.Args[1]) == "table" then
+						local json = serde.encode("json", f.Args[1])
+						for j = 1, 5 do
+							if j ~= i then
+								ok(not json:find("Sep Life " .. j, 1, true), ("player %d never receives player %d's data"):format(i, j))
+							end
 						end
 					end
 				end
 			end
 		end
-		for _, f in ipairs(server.remote("DataSnapshot").Fired) do
-			ok(f.Player ~= "ALL", "data snapshots are never broadcast")
+		local seen = 0
+		for _, remoteName in ipairs({ "DataSnapshot", "DataPatch" }) do
+			for _, f in ipairs(server.remote(remoteName).Fired) do
+				seen += 1
+				ok(f.Player ~= "ALL", "data is never broadcast")
+			end
 		end
+		ok(seen >= 5, "every player was sent their data (" .. seen .. " messages)")
 		server.close()
 		for i = 1, 5 do
 			local record = sepStore:GetAsync("Player_" .. (7100 + i))

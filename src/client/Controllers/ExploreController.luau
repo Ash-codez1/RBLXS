@@ -50,7 +50,7 @@ ExploreController.Priority = 53
 ExploreController.Changed = Signal.new() -- (exploring: boolean)
 ExploreController.DistrictChanged = Signal.new() -- (districtId?)
 
-local frame: CanvasGroup
+local frame: Frame
 local refs: { [string]: any } = {}
 local exploring = false
 local currentDistrict: string? = nil
@@ -499,8 +499,8 @@ end
 
 function ExploreController.Start()
 	ProximityPromptService.PromptTriggered:Connect(onPrompt)
-	DataController.Changed:Connect(function()
-		if exploring then
+	DataController.Changed:Connect(function(_, changed)
+		if exploring and DataController.Touches(changed, "Slots", "ActiveSlot") then
 			ExploreController.UpdateBar()
 			ExploreController.RefreshPrompts()
 			refreshPedestals()

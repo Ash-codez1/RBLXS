@@ -749,6 +749,11 @@ function Harness.new(options)
 	local terrain = newInstance("Terrain", "Terrain")
 	terrain.Parent = Workspace
 	Workspace.Terrain = terrain
+	-- Terrain isn't modelled; FillBlock calls are recorded for tests.
+	self.terrainFills = {}
+	rawset(terrain, "FillBlock", function(_, cframe, size, material)
+		table.insert(self.terrainFills, { CFrame = cframe, Size = size, Material = material })
+	end)
 	local serverTimeOffset = 0
 	local clockBase = os.time() - os.clock() -- real Unix time, like Roblox's server clock
 	rawset(Workspace, "GetServerTimeNow", function()
@@ -1115,7 +1120,20 @@ function Harness.new(options)
 		return value
 	end
 
+	-- UserSettings(): the player's own Roblox settings. Only the graphics
+	-- level is modelled; options.SavedQuality = "QualityLevel3" etc.
+	local userGameSettings = { SavedQualityLevel = FakeEnum.SavedQualitySetting[options.SavedQuality or "Automatic"] }
+	self.userGameSettings = userGameSettings
+
 	env = {
+		UserSettings = function()
+			return {
+				GetService = function(_, name)
+					assert(name == "UserGameSettings", "UserSettings: only UserGameSettings is modelled")
+					return userGameSettings
+				end,
+			}
+		end,
 		print = print, pairs = pairs, ipairs = ipairs, next = next, type = type,
 		typeof = function(value)
 			if type(value) == "table" then
@@ -1345,6 +1363,16 @@ function Harness.bridge(server, client, serverPlayer, latency: number?)
 		proxy.Parent = folder
 	end
 	folder.Parent = client.game.ReplicatedStorage
+end
+
+-- A menu screen by name (CYL_Main.Root.<name>), also while it fades: then
+-- it sits inside a CanvasGroup of the same name (UILib/Anim.FadeFrame).
+function Harness.screen(gui, name: string)
+	local found = gui.CYL_Main.Root:FindFirstChild(name)
+	if found and found:GetAttribute("CYL_Fade") then
+		return found:FindFirstChild(name)
+	end
+	return found
 end
 
 -- Finds the first descendant matching a predicate.

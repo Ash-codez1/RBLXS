@@ -262,8 +262,8 @@ function TradeController.Init() end
 function TradeController.Start()
 	Net.OnEvent("TradeRequest", onRequest)
 	Net.OnEvent("TradeUpdate", onUpdate)
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and DataController.Touches(changed, "Inventory") then
 			render()
 		end
 	end)

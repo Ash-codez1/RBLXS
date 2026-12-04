@@ -74,6 +74,90 @@ function Anim.Fade(group: CanvasGroup, visible: boolean, time: number?)
 	return tween
 end
 
+--[[
+	Fades a plain Frame (and everything in it) in or out and toggles Visible.
+	Only while the fade runs is the frame held inside a CanvasGroup (with the
+	same name, attribute CYL_Fade); afterwards it goes back to its parent and
+	the CanvasGroup is destroyed. A CanvasGroup draws its contents into a
+	texture of its own, redrawn whenever anything inside changes, so keeping
+	full-screen ones around (a screen with a typewriter, say) costs phones a
+	lot. Safe to call repeatedly; a newer call takes over.
+]]
+local held = setmetatable({}, { __mode = "k" }) -- frame -> { Group, Size, Position, AnchorPoint }
+
+local function release(frame: GuiObject)
+	local holding = held[frame]
+	if not holding then
+		return
+	end
+	held[frame] = nil
+	if frame.Parent == holding.Group then
+		frame.Parent = holding.Group.Parent
+		frame.Size, frame.Position, frame.AnchorPoint = holding.Size, holding.Position, holding.AnchorPoint
+	end
+	holding.Group:Destroy()
+end
+
+local function hold(frame: GuiObject, from: number): CanvasGroup
+	local existing = held[frame]
+	if existing then
+		return existing.Group
+	end
+	local group = Instance.new("CanvasGroup")
+	group.Name = frame.Name
+	group:SetAttribute("CYL_Fade", true)
+	group.BackgroundTransparency = 1
+	group.BorderSizePixel = 0
+	group.Size, group.Position, group.AnchorPoint = frame.Size, frame.Position, frame.AnchorPoint
+	group.ZIndex, group.LayoutOrder = frame.ZIndex, frame.LayoutOrder
+	group.GroupTransparency = from
+	group.Parent = frame.Parent
+	held[frame] = { Group = group, Size = frame.Size, Position = frame.Position, AnchorPoint = frame.AnchorPoint }
+	frame.Size, frame.Position, frame.AnchorPoint = UDim2.fromScale(1, 1), UDim2.new(), Vector2.zero
+	frame.Parent = group
+	return group
+end
+
+function Anim.FadeFrame(frame: GuiObject, visible: boolean, time: number?)
+	local token = (fadeTokens[frame] or 0) + 1
+	fadeTokens[frame] = token
+	if Anim.Reduced or frame.Parent == nil then
+		release(frame)
+		frame.Visible = visible
+		return nil
+	end
+	if not visible and not frame.Visible and not held[frame] then
+		return nil -- already hidden
+	end
+	if visible and not frame.Visible then
+		frame.Visible = true
+		release(frame)
+		hold(frame, 1)
+	end
+	local group = hold(frame, 0)
+	local tween = Anim.Tween(group, { GroupTransparency = if visible then 0 else 1 }, time or (if visible then 0.25 else 0.2))
+	local function finish()
+		if fadeTokens[frame] == token then
+			if not visible then
+				frame.Visible = false
+			end
+			release(frame)
+		end
+	end
+	if tween then
+		tween.Completed:Connect(finish)
+	else
+		finish()
+	end
+	return tween
+end
+
+-- The frame itself if it isn't fading, or the CanvasGroup holding it while it fades.
+function Anim.Holder(frame: GuiObject): GuiObject
+	local holding = held[frame]
+	return if holding then holding.Group else frame
+end
+
 -- Small wobble (rotation, so it also works inside layouts), e.g. for a locked choice.
 function Anim.Shake(inst: GuiObject)
 	if Anim.Reduced then

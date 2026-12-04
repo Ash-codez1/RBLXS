@@ -157,7 +157,7 @@ return function(H)
 		end)
 	end
 	local function screen(name: string)
-		return gui.CYL_Main.Root:FindFirstChild(name)
+		return H.screen(gui, name)
 	end
 	local function click(target, wait: number?)
 		assert(target, "click: no such button")

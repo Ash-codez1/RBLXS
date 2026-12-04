@@ -60,6 +60,7 @@ local modalOpen = false
 local navigatingBack = false
 
 -- ===== Scaling =====
+local lastLayoutKey = ""
 local function computeLayout()
 	local absolute = mainGui.AbsoluteSize
 	if absolute.X < 2 or absolute.Y < 2 then
@@ -93,6 +94,12 @@ local function computeLayout()
 	end
 	root.Size = UDim2.fromOffset(virtualSize.X, virtualSize.Y)
 	overlay.Size = UDim2.fromOffset(virtualSize.X, virtualSize.Y)
+	-- Screens rebuild on LayoutChanged, so only fire it when something moved.
+	local key = ("%.4f|%d|%d"):format(scale, virtualSize.X, virtualSize.Y)
+	if key == lastLayoutKey then
+		return
+	end
+	lastLayoutKey = key
 	UIController.LayoutChanged:Fire(virtualSize, narrow)
 end
 
@@ -417,12 +424,13 @@ end
 -- ===== Screens =====
 function UIController.NewScreen(name: string, options: { [string]: any }?)
 	options = options or {}
-	local frame = Create("CanvasGroup", {
+	-- A plain Frame: it only goes into a CanvasGroup while it fades (Anim.FadeFrame).
+	local frame = Create("Frame", {
 		Name = name,
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
-		GroupTransparency = 1,
+		ClipsDescendants = true,
 		Parent = root,
 	})
 	screens[name] = {
@@ -462,7 +470,7 @@ function UIController.Show(name: string, ...)
 	end
 	local previous = current and screens[current]
 	if previous then
-		Anim.Fade(previous.Frame, false, 0.18)
+		Anim.FadeFrame(previous.Frame, false, 0.18)
 		if previous.OnClose then
 			task.spawn(previous.OnClose)
 		end
@@ -475,7 +483,7 @@ function UIController.Show(name: string, ...)
 	end
 	current = name
 	backdrop.Visible = screen.Backdrop
-	Anim.Fade(screen.Frame, true, 0.28)
+	Anim.FadeFrame(screen.Frame, true, 0.28)
 	if screen.OnOpen then
 		task.spawn(screen.OnOpen, ...)
 	end
@@ -520,6 +528,9 @@ function UIController.Back()
 end
 
 -- ===== Modals =====
+-- Dialogs are plain Frames over a dimmed screen: the dim fades in and the
+-- panel pops; closing fades the whole dialog out (Anim.FadeFrame).
+local DIM = 0.35 -- background transparency of the dim behind a dialog
 function UIController.Confirm(options: { [string]: any }): boolean
 	if modalOpen then
 		return false
@@ -527,10 +538,10 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	modalOpen = true
 	local result = nil
 
-	local dim = Create("CanvasGroup", {
+	local dim = Create("Frame", {
 		Name = "ConfirmModal",
 		BackgroundColor3 = Theme.Color.Black,
-		BackgroundTransparency = 0.35,
+		BackgroundTransparency = 1, -- fades in to DIM below
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 50,
 		Parent = overlay,
@@ -594,7 +605,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 			result = true
 		end,
 	})
-	Anim.Fade(dim, true, 0.2)
+	Anim.Tween(dim, { BackgroundTransparency = DIM }, 0.2)
 	Anim.Pop(panel, 0.9)
 	local releaseFocus = UIController.PushFocusRegion(dim, function()
 		return cancel
@@ -608,7 +619,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	end
 	UIController._modalCancel = nil
 	modalOpen = false
-	Anim.Fade(dim, false, 0.15)
+	Anim.FadeFrame(dim, false, 0.15)
 	task.delay(0.3, function()
 		dim:Destroy()
 	end)
@@ -656,7 +667,7 @@ function UIController.ClosePanel()
 		currentPanel = nil
 		ContextActionService:UnbindAction("CYL_ClosePanel")
 		handle.ReleaseFocus() -- back to what opened it
-		Anim.Fade(handle.Root, false, 0.15)
+		Anim.FadeFrame(handle.Root, false, 0.15)
 		task.delay(0.25, function()
 			handle.Root:Destroy()
 		end)
@@ -694,7 +705,7 @@ end
 
 function UIController.OpenPanel(options: { [string]: any })
 	UIController.ClosePanel()
-	local modalRoot = Create("CanvasGroup", { Name = options.Name or "PanelModal", BackgroundColor3 = Theme.Color.Black, BackgroundTransparency = 0.35, Size = UDim2.fromScale(1, 1), ZIndex = 30, Parent = overlay })
+	local modalRoot = Create("Frame", { Name = options.Name or "PanelModal", BackgroundColor3 = Theme.Color.Black, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 30, Parent = overlay })
 	local closer = Create("TextButton", { Name = "Closer", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Selectable = false, Parent = modalRoot })
 	closer.Activated:Connect(UIController.ClosePanel)
 	local width = math.min(options.Width or 820, virtualSize.X - 24)
@@ -729,7 +740,7 @@ function UIController.OpenPanel(options: { [string]: any })
 		Create.Clear(scroll)
 	end
 	currentPanel = handle
-	Anim.Fade(modalRoot, true, 0.2)
+	Anim.Tween(modalRoot, { BackgroundTransparency = DIM }, 0.2)
 	Anim.Pop(panel, 0.94)
 	handle.ReleaseFocus = UIController.PushFocusRegion(modalRoot, function()
 		return close
@@ -804,6 +815,15 @@ function UIController.SetWorldView(on: boolean)
 	if mainGui then
 		mainGui.Enabled = not on
 	end
+end
+
+-- True while the 3D world is on screen: exploring (a screen without the
+-- menu backdrop) or the Life Reveal's flyover. False while a menu covers it.
+function UIController.WorldVisible(): boolean
+	if backdropGui and not backdropGui.Enabled then
+		return true
+	end
+	return backdrop ~= nil and not backdrop.Visible
 end
 
 function UIController.SetDecorations(enabled: boolean)

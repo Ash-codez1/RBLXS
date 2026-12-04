@@ -11,8 +11,11 @@
 	    faces cf.LookVector (-Z in its local space).
 	  • Tags (CollectionService) the client and services look for:
 	      CYL_Lamp (street lamp heads), CYL_Window (glow at night),
-	      CYL_Door (sliding door panels), CYL_Spot (interaction parts),
-	      CYL_Lock (locked-area walls), CYL_Seat.
+	      CYL_CeilingLight (lights inside buildings), CYL_Particles
+	      (decorative particles, off on Low graphics), CYL_Door (sliding
+	      door panels), CYL_Spot (interaction parts), CYL_Lock
+	      (locked-area walls), CYL_Seat.
+	  • Signs (B.Text) aren't drawn beyond B.TextDistance studs.
 	  • Spot parts carry attribute CYL_Spot = WorldSpots id.
 ]]
 
@@ -138,6 +141,7 @@ function B.Ball(parent: Instance, name: string, position: Vector3, diameter: num
 end
 
 -- ===== Text =====
+B.TextDistance = 160 -- studs from the camera beyond which signs aren't drawn
 function B.Text(part: BasePart, face, text: string, options)
 	options = options or {}
 	local gui = Instance.new("SurfaceGui")
@@ -146,6 +150,7 @@ function B.Text(part: BasePart, face, text: string, options)
 	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 	gui.PixelsPerStud = options.PixelsPerStud or 30
 	gui.LightInfluence = options.LightInfluence or 0.2
+	gui.MaxDistance = options.MaxDistance or B.TextDistance -- not drawn from across town
 	gui.Parent = part
 	local label = Instance.new("TextLabel")
 	label.Name = "Label"
@@ -282,6 +287,7 @@ function B.Fountain(parent: Instance, position: Vector3, diameter: number?)
 	spray.SpreadAngle = Vector2.new(25, 25)
 	spray.Acceleration = Vector3.new(0, -30, 0)
 	spray.Parent = bowl
+	CollectionService:AddTag(spray, "CYL_Particles") -- off on Low graphics
 	return model
 end
 
@@ -514,7 +520,7 @@ function B.Building(parent: Instance, spec)
 
 	-- Ceiling light
 	if spec.Light ~= false then
-		local lamp = B.Part(model, { Name = "CeilingLight", Size = Vector3.new(3, 0.3, 3), CFrame = base * CFrame.new(0, wallH - 0.3, 0), Color = "#FFF8E1", Material = Enum.Material.Neon, CanCollide = false })
+		local lamp = B.Part(model, { Name = "CeilingLight", Size = Vector3.new(3, 0.3, 3), CFrame = base * CFrame.new(0, wallH - 0.3, 0), Color = "#FFF8E1", Material = Enum.Material.Neon, CanCollide = false, Tag = "CYL_CeilingLight" })
 		local light = Instance.new("PointLight")
 		light.Name = "Light"
 		light.Range = math.min(40, math.max(w, d) * 0.7)

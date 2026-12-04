@@ -58,7 +58,7 @@ return function(H)
 			return api.gui.CYL_Main.Root
 		end
 		function api.screen(name)
-			return api.root():FindFirstChild(name)
+			return H.screen(api.gui, name)
 		end
 		function api.button(root, text)
 			return H.find(root, function(d)
@@ -370,15 +370,22 @@ return function(H)
 		local coinsChip = shop:FindFirstChild("Coins", true)
 		ok(coinsChip and coinsChip.Label.Text:find(tostring(app.data().Coins), 1, true) or coinsChip.Label.Text:find("🪙", 1, true), "coin balance chip")
 		local box = shop:FindFirstChild("ShopSearch", true)
+		local function shown(name)
+			local card = shop:FindFirstChild(name, true)
+			return card ~= nil and card.Visible
+		end
 		box.Text = "unicorn"
 		task.wait(0.1)
-		ok(shop:FindFirstChild("Item_Pet_Unicorn", true), "search finds the unicorn")
-		eq(shop:FindFirstChild("Item_Pet_Dog", true), nil, "search hides the dog")
+		ok(shown("Item_Pet_Unicorn"), "search finds the unicorn")
+		ok(not shown("Item_Pet_Dog"), "search hides the dog")
 		box.Text = "zzzz-nothing"
 		task.wait(0.1)
-		ok(app.label(shop, "Nothing matches that search."), "empty search message")
+		local nothing = app.label(shop, "Nothing matches that search.")
+		ok(nothing and nothing.Visible, "empty search message")
 		box.Text = ""
 		task.wait(0.1)
+		ok(shown("Item_Pet_Dog"), "clearing the search shows everything again")
+		ok(not nothing.Visible, "and hides the message")
 		app.click(shop:FindFirstChild("Tab_Cars", true), 0.2)
 		ok(shop:FindFirstChild("Item_Car_Hatch", true), "cars tab shows cars")
 		eq(shop:FindFirstChild("Item_Pet_Dog", true), nil, "cars tab hides pets")
@@ -1118,6 +1125,7 @@ return function(H)
 		local now = walker.client.workspace:GetServerTimeNow()
 		walker.client.setServerTimeOffset(length * 0.5 - now % length) -- 21:00
 		DayNight.Step()
+		task.wait(0.2) -- the switch is spread over a few frames
 		eq(DayNight.IsNight(), true)
 		local lamp = clientTags:GetTagged("CYL_Lamp")[1]
 		eq(lamp.Material, H.Enum.Material.Neon)
@@ -1126,6 +1134,7 @@ return function(H)
 		eq(window.Material, H.Enum.Material.Neon, "windows glow")
 		walker.client.setServerTimeOffset(length * 0.2 - now % length) -- 13:48
 		DayNight.Step()
+		task.wait(0.2)
 		eq(DayNight.IsNight(), false)
 		eq(lamp.Light.Enabled, false)
 		eq(window.Material, H.Enum.Material.Glass, "windows back to glass")

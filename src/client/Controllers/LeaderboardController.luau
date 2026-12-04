@@ -26,7 +26,7 @@ local LeaderboardController = {}
 LeaderboardController.Priority = 64
 LeaderboardController.CacheSeconds = 60
 
-local frame: CanvasGroup
+local frame: Frame
 local boardId = Leaderboards.List[1].Id
 local scope = "Global"
 local cache = {}

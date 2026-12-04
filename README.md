@@ -20,9 +20,9 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 | 8 | **Lifeville, the 3D town**: 9 districts that open as you grow, 55 things to do, 34 townspeople, your own home, day & night, Life Reveal flyovers | ✅ Done |
 | 9 | **Extras**: 50 achievements (7 secret) + Roblox badges, daily rewards & streaks, daily/weekly challenges, Memory Stars, rebirth, leaderboards, profiles, safe trading, tutorial, help, notifications inbox | ✅ Done |
 | 10 | **Saving & security**: session-locked saves, safe loading and shutdown, all-or-nothing changes, crash-safe trades, safe purchases, anti-exploit checks, request limits, privacy, data deletion | ✅ Done |
-| 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time. Still to come: stress tests, performance, animation polish | 🔧 In progress |
+| 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time, measured performance work. Still to come: stress tests, animation polish | 🔧 In progress |
 
-**328 automated tests pass** (`lune run tests/run.luau`). They include:
+**355 automated tests pass** (`lune run tests/run.luau`). They include:
 - a simulation of 400 random lives from age 5 to 85;
 - a full life played through the real UI;
 - UI click-throughs on desktop, phone portrait, phone landscape and gamepad;
@@ -32,7 +32,7 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 - achievements, badges, daily streaks, challenges, Memory Stars, rebirth, leaderboards, profiles and a two-player trade through the real UI;
 - saving: a real playthrough saved and loaded again on another server, session locks between servers, crashed servers, failed and oversized saves, shutdowns, and saves from older and newer versions;
 - security: five players at once only ever changing their own data, garbage and other players' ids sent to every remote, request spam, privacy settings, Life Circle and city-event loopholes, trades interrupted at every step (including a server crash just before and just after the commit), and data deletion;
-- Phase 11: every fix found in testing; screen layouts on phones, tablets and PC (nothing overlapping or off screen); sound and music on every screen; friends' Life Reveals and what privacy settings hide from them; the criminal path (arrest rates, prison, ways out, endings); and free time.
+- Phase 11: every fix found in testing; screen layouts on phones, tablets and PC (nothing overlapping or off screen); sound and music on every screen; friends' Life Reveals and what privacy settings hide from them; the criminal path (arrest rates, prison, ways out, endings); free time; and performance (what each change sends over the network, screens that skip needless rebuilds, Auto graphics, what Low graphics turns off, and which townspeople animate).
 
 Nothing has been play-tested inside Roblox Studio yet; see §4.
 
@@ -56,6 +56,43 @@ New in Phase 11:
   - A relaxed choice gives you 3. There are 9, such as a beach day, a holiday or retiring.
   - Career/School focus takes one away (never below 1).
   - Choice cards show "⏳ Less free time" or "🌴 More free time", and the People panel says why.
+
+**⚡ Performance.** Each change below has tests, and the network sizes were measured before and after:
+- **Only changes go over the network.** The server used to send your whole save again after every change (everything except Life History, unless that had changed too). It still sends one full copy when you join. After that, it sends only the values that changed, numbered so the client can notice a missing one and ask for a fresh copy. For a long-time player (30 past lives, three save slots in use):
+
+  | What happens | Sent before | Sent now |
+  |---|---|---|
+  | You make a decision | 20.0 KB | 1.2 KB |
+  | You do something in the People panel | 19.7 KB | 0.2 KB |
+  | You join (the full copy) | 94.4 KB | 94.4 KB |
+
+  Sizes are measured as JSON, which is close to what Roblox sends. `lune run tests/tools/netsize.luau` measures them.
+- **Screens only rebuild when something they show changes.**
+  - Searching the shop shows and hides the cards it already has instead of building new ones for every letter typed.
+  - Buying something updates the shop once.
+  - Open screens ignore changes they don't show. For example, a settings change no longer rebuilds the shop, and a coin change no longer rebuilds Life History or the save slots.
+  - Re-applying the same UI scale no longer rebuilds the screen.
+- **Auto graphics now decides for each device:**
+  1. If you've set Roblox's own graphics quality by hand (Esc → Settings), 1–3 bars means Low and 4 or more means High.
+  2. Otherwise touch-only devices (phones and tablets) start on Low and everything else on High.
+  3. On High, it watches your first 10 seconds in Lifeville (after 2 seconds to settle). If the game averages fewer than 40 frames a second, it switches to Low once and tells you.
+
+  The setting still says Auto, and Settings shows what Auto chose, for example "Auto · Low". Picking Low or High yourself always wins.
+- **Low graphics turns off more:**
+  - shadows, post-effects and the light cast by street lamps, as before;
+  - the fountain spray and Memory Star sparkles;
+  - the lights inside buildings;
+  - see-through glass in doors and windows (they become solid colour);
+  - the force-field look of locked-area walls;
+  - the townspeople's idle movement and gestures (walkers still walk).
+
+  On Low, the sky also moves every 10 seconds instead of every second. At dusk and dawn, on any setting, the lights switch over a few at a time instead of all in one frame.
+- **Townspeople are animated by your own device, and only near you.** The server used to play their animations, so every device ran them for all 34 people, all the time, even behind the menus. Now the server plays none. Each device animates only the people within 80 studs of its camera (walkers within 50 on Low), and nobody while a menu covers the town.
+- **No screen-sized CanvasGroups.** A CanvasGroup redraws its whole picture whenever anything in it changes, which is costly on phones when it covers the screen. Screens and dialogs are now plain frames, put inside a CanvasGroup only for the fraction of a second they fade.
+- **Smaller savings:**
+  - Signs and labels in town are only drawn within 160 studs.
+  - The sea is no longer filled underneath the island.
+  - The leaderboard name and score caches are capped at 2,000 entries each.
 
 Fixed and polished (each fix has a test that fails on the old behaviour):
 - **Gamepad:**
@@ -81,8 +118,9 @@ New testing tools:
 - A GUI layout engine (`tests/gui_layout.luau`) checks that nothing overlaps or runs off the screen on phones, tablets and PC.
 - The tests can add network lag between client and server, and `Destroy` and `MoveTo` behave as they do in Roblox.
 - The new tests for friends' reveals, crime and free time were checked by breaking the code on purpose in 20 different ways (mutation testing). Each broken version made at least one test fail.
+- The performance tests were checked the same way, with 42 broken versions. 41 made a test fail. The last one turned out to behave exactly like the real code, so no test could tell them apart.
 
-Still to come in Phase 11: random-click tests through every screen, an 8-player stress test, leak checks, a full session through every system with a rejoin, measured performance work and animation polish.
+Still to come in Phase 11: random-click tests through every screen, an 8-player stress test, leak checks, a full session through every system with a rejoin, and animation polish.
 
 ### Saving and security (Phase 10)
 
@@ -408,8 +446,8 @@ ReplicatedStorage
    ├─ Net                              ModuleScript   (src/shared/Net/init.luau)
    │  └─ RemoteDefinitions             ModuleScript   every remote + rate limits
    └─ Util                             Folder
-      ├─ Budget, Daily, Endings, Format, Futures, People,
-      │  Signal, StatMath, Style, TableUtil                   ModuleScripts
+      ├─ Budget, Daily, Delta, Endings, Format, Futures,
+      │  People, Signal, StatMath, Style, TableUtil           ModuleScripts
 
 ServerScriptService
 └─ Server                              Folder
@@ -453,10 +491,10 @@ StarterPlayer
       │  │  GraphicsController, HelpController, HUDController, InventoryController,
       │  │  LeaderboardController, LifeHistoryController, LifestyleController,
       │  │  LoadingController, MapController, MenuController, NotificationController,
-      │  │  PartyController, PeopleController, ProfileController, RevealController,
-      │  │  SettingsController, SettingsMenu, ShopController, ShowcaseController,
-      │  │  StyleController, TradeController, TrafficController, TutorialController,
-      │  │  UIController                                              ModuleScripts
+      │  │  NPCAnimController, PartyController, PeopleController, ProfileController,
+      │  │  RevealController, SettingsController, SettingsMenu, ShopController,
+      │  │  ShowcaseController, StyleController, TradeController, TrafficController,
+      │  │  TutorialController, UIController                         ModuleScripts
       └─ UILib                         Folder
          ├─ Anim, Avatar, Components, Create, Layout, Theme            ModuleScripts
 ```
@@ -505,7 +543,7 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 
  LoadingController ─ waits for DataController ──┐
  DataController ── Invoke GetData ─────────────►│ DataService   save/load, session lock, autosave,
-        ▲ ◄────── DataSnapshot (own data only) ─┤               sanitized replication
+        ▲ ◄── DataSnapshot, then DataPatch ─────┤               own data only; after the first copy, only changes
  MenuController ── StartNewLife / ContinueLife ─►│ LifeService   slots, scenarios, choices
                    DeleteLife                    │   ├ Content/Scenarios  (server-only text + effects)
  DecisionController ─ GetScenario / MakeChoice ─►│   ├ Lib/ScenarioPicker (eligibility + weights)
@@ -531,6 +569,12 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 8. After the last decision of a stage, the stats are snapshotted into `life.Reveals` and `StageCompleted` fires. This is where Life Reveal plugs in during Phase 5.
 9. **Friends' reveals:** `PartyService` listens to `StageCompleted` and `LifeCompleted`. For each other member of the player's Life Circle, it builds the moment that member may see (`SettingsService.CanView` for each part) and sends it with the `FriendMoment` remote. On their side, `PartyController` shows the card, `RevealController.PlayFriend` plays it, and **Compare with mine** opens `FutureController`'s compare view. That view gets both lives' key choices, traits and achievements from `Lib/Reveal`'s card, which is also privacy-checked.
 
+**What the client is told.** A client only ever gets its own player's data, without the server-only parts (purchase receipts and each life's random seed).
+- **The first copy.** `DataController` asks for a full copy (`GetData`) as soon as the client's scripts start. If it hasn't asked within 8 seconds of the save loading (`Config.FirstCopyFallback`), `DataService` sends one anyway (`DataSnapshot`).
+- **After that, only changes.** `DataService` keeps a copy of what it last sent. After each change, `Shared/Util/Delta` compares the two and sends only the values that differ, as a numbered `DataPatch`.
+- **Applying changes.** The client applies patches strictly in number order. A patch that arrives early waits for the ones before it. If one is still missing after 2 seconds (`DataController.ResyncAfter`), the client asks for a fresh full copy.
+- **Redrawing.** `DataController.Changed` tells each screen which parts changed, so screens skip changes they don't show (`DataController.Touches`, `DataController.LifeChanged`).
+
 **Branching between stages.** Choices set *flags* (Athlete, MusicTalent, PlanUni, Cheater…) and *traits* (Studious, Kind…). Later scenarios and choices use `Requires` to test flags, traits, stats, money, career, education, relationship status, children and assets. Examples:
 - A childhood swimmer can beat the bully in a race.
 - A teen who started a channel gets the brand deal at 22.
@@ -547,7 +591,7 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 - **Gamepad:** D-pad to move, A to press, and B to cancel a selection or go back.
 
 **Settings** apply instantly and save about 0.8 s after the last change (failed saves retry with the next change).
-- **Graphics:** Auto / Low / High controls shadows, post-effects and decorative motion. Auto picks Low on touch-only devices.
+- **Graphics:** Low / High switches shadows, post-effects, particles, lights, glass and the townspeople's animation (the full list is under Phase 11, "Performance"). Auto starts from the player's Roblox graphics quality, or Low on touch-only devices, and drops to Low if their first 10 seconds in Lifeville run slowly (`GraphicsController`).
 - **Camera sensitivity:** saved and exposed for the game's own camera systems. Roblox doesn't let games change the default camera's mouse sensitivity.
 
 **Saving and security.** Every change to a player's data goes through `DataService.Update`, on the server:
@@ -557,7 +601,7 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
              │          ─ DataTemplate.Upgrade (migrate + repair; on failure: lock given back, player told)
              ├─► ProfileLoaded ─► TradeService.Reconcile (trades a crash left pending)
              │                 ─► StoreService (passes re-checked with Roblox)
- any change ─► DataService.Update(fn): checkpoint → fn → error? undo all → replicate to the owner only
+ any change ─► DataService.Update(fn): checkpoint → fn → error? undo all → patch to the owner only
  autosave (60 s) · leave · shutdown ─► UpdateAsync + SessionLock.Write (only while this session owns the lock)
 
  trade ─► TradeService.Execute: both saves hold it as pending ─► Lib/TradeLedger.Decide("Committed")
@@ -572,7 +616,7 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 ## 3. Things you need to add in Studio
 
 - **Sound and music:** the game comes with its own sounds, in six files you upload once. The steps are under "Adding the sound" below. Until then the game is silent, except for `Splash` (the wishing fountain), which uses a sound built into Roblox.
-- **Animations:** the townspeople use Roblox's default character animations (idle, walk, wave, point, dance), so there's nothing to add.
+- **Animations:** the townspeople use Roblox's default character animations (idle, walk, wave, point, dance), so there's nothing to add. Their ids are in `Shared/Data/NPCs` (`NPCs.Animations`), and each player's own device plays them (`NPCAnimController`).
 - **Roblox badges (optional):** the game works without them.
   1. Creator Dashboard → your experience → **Associated Items → Badges** → Create a Badge. Roblox limits how many free badges you can create per day.
   2. Copy each badge's id into `ReplicatedStorage › Shared › Data › Badges`: `Welcome` (first time playing) and `ForAchievement` (one per achievement you choose; 12 are listed ready to fill in).
@@ -637,6 +681,14 @@ Tests run the **real** `src/` files outside Roblox using [Lune](https://lune-org
 The layout tests (`tests/mobile_spec.luau`) use `tests/gui_layout.luau`, which works out where every element lands on screen the way Roblox's layout engine does (sizes, positions, UIScale, padding, list and grid layouts, automatic sizes, scrolling and clipping). That lets them tap the button that's really on top at that spot, and check that nothing overlaps or runs off the screen on each device. Text sizes are estimated, so the real look still needs a check in Studio.
 
 The sound tests (`tests/audio_spec.luau`) check that every sound the game plays has a place in the sound sheets and that the `.ogg` files are in the project. They also check which music plays on each screen and that the volume sliders work.
+
+The performance tests (`tests/perf_spec.luau` and `tests/graphics_spec.luau`) count what the server sends after each change. They check that the client's copy ends up exactly like the server's, even when patches arrive late, out of order or not at all. They also check:
+- that screens skip rebuilds they don't need;
+- that a screen only sits in a CanvasGroup while it fades;
+- what Auto graphics picks, and when it switches to Low;
+- what Low turns off in town, and which townspeople animate.
+
+`lune run tests/tools/netsize.luau` prints how much the server sends for a long-time player's save.
 
 The saving and security tests use a mock DataStore that behaves like Roblox's: the same limits on keys and sizes, slow calls, injected failures, and update functions that may run twice. They run several simulated servers over the same stores to act out crashes and handovers.
 

@@ -141,6 +141,15 @@ Output then shows how many entries were removed.
    - As a teen, if **The Wrong Crowd** comes up, choose **Join them**. In Young Adulthood, **An Offer You Should Refuse** is then more likely to appear. Choose **Join the crew**.
    - Your career is now crime: the **🔮 Future** panel shows your yearly risk of being caught, and heists and cons can come up. If you're caught, the outcome card says "🚓 Arrested!" and you lose most of your money.
    - The automated tests play through all of it (arrests, the ways out, and the three new endings), so you don't need to.
+4. **Graphics:** open **Settings → Graphics**. The first option shows what Auto picked for this device, for example **Auto · High**.
+   - Choose **Low (faster)** and walk around Lifeville:
+     - there are no shadows and no fountain spray;
+     - windows and doors are solid colour, and the locked-area walls are plain;
+     - townspeople stand still, but walkers still walk;
+     - the lamps inside buildings give no light (easiest to see at night).
+   - Choose **High** to bring it all back. Townspeople near you shift as they stand, some wave or point now and then, and the busker dances.
+   - Auto also follows Roblox's own **Graphics Quality** (Esc → Settings) when it's set by hand: 1–3 bars means Low. Studio may treat that setting differently from the live game, so this is easiest to check in the published game.
+   - On a device that runs Lifeville below 40 frames a second, Auto switches to Low by itself about 12 seconds after you enter, and a "Graphics set to Low" message says so. Studio's device emulator doesn't slow the game down, so you won't see this there.
 
 ---
 
@@ -197,10 +206,16 @@ Then run the tests:
 lune run tests/run.luau
 ```
 
-The whole suite takes about 6 minutes and ends with a line like `273 passed, 0 failed`. Each failure is marked ✗ with the reason under it. To run only some parts, name their files in `tests/`:
+The whole suite takes about 8 minutes and ends with a line like `355 passed, 0 failed`. Each failure is marked ✗ with the reason under it. To run only some parts, name their files in `tests/`:
 
 ```bash
 lune run tests/only.luau save_spec security_spec
+```
+
+How much the server sends a long-time player (the full copy, and each change after it):
+
+```bash
+lune run tests/tools/netsize.luau
 ```
 
 Prediction-accuracy report for the Life Reveal:

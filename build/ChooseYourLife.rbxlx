@@ -97,6 +97,7 @@ Config.DefaultRateLimit = { Rate = 4, Burst = 8 }
 
 -- ===== Replication =====
 Config.ReplicationThrottle = 0.15 -- min seconds between data pushes to a client
+Config.FirstCopyFallback = 8 -- push a full copy if the client hasn't asked for one (GetData) by then
 
 -- ===== Credits (shown on the Credits screen; edit freely) =====
 Config.Credits = {
@@ -1748,6 +1749,16 @@ NPCs.Walkers = {
 	{ Id = "Walker6", Name = "Ruth", Role = "Retired teacher", Icon = "🌸", Looks = { Skin = SKIN[6], Shirt = "#B5838D", Pants = "#6D6875", Hair = "#FFFFFF", HairStyle = "Bun" }, Line = "I taught half this town to read, you know." },
 }
 
+-- Roblox's default R15 animations. Each player's own device plays them
+-- (NPCAnimController), only for people near its camera.
+NPCs.Animations = {
+	Idle = "rbxassetid://507766666",
+	Walk = "rbxassetid://507777826",
+	Wave = "rbxassetid://507770239",
+	Point = "rbxassetid://507770453",
+	Dance = "rbxassetid://507771019",
+}
+
 NPCs.ById = {}
 for _, npc in ipairs(NPCs.List) do
 	NPCs.ById[npc.Id] = npc
@@ -2635,8 +2646,9 @@ return Net
 
 return {
 	Events = {
-		-- Data replication (S->C): full sanitized snapshot of the player's own profile.
-		DataSnapshot = {},
+		-- Data replication (S->C), the player's own profile only (see DataService):
+		DataSnapshot = {}, -- (data, seq) all of it
+		DataPatch = {}, -- { Seq, Ops } just what changed since seq - 1 (Shared/Util/Delta)
 		-- Loading screen status while the server waits for a save (S->C): text
 		LoadStatus = {},
 		-- Notifications / toasts (S->C): { Title, Text, Kind }
@@ -2885,6 +2897,186 @@ return Daily
         </Item>
         <Item class="ModuleScript" referent="31">
           <Properties>
+            <string name="Name">Delta</string>
+            <string name="Source"><![CDATA[--[[
+	Delta  (ReplicatedStorage.Shared.Util.Delta)
+	Works out what changed between two copies of a table, as a short list of
+	operations, and applies such a list to a copy. DataService uses it to send
+	a player's client only the parts of their data that changed, and
+	DataController applies them to the client's copy.
+
+	Delta.Diff(old, new) -> ops
+	  Each op is one of:
+	    { P = path, V = value }   set the value at `path` (V is a fresh copy)
+	    { P = path, X = true }    remove the value at `path`
+	    { P = path, S = n }       drop the first n items of the list at `path`
+	  A path is a list of keys from the root, e.g. { "Slots", "Slot1", "Money" }.
+	  When a capped list (Life History, a log) loses items from the front, that
+	  is sent as one S op instead of every item again. Items are matched by
+	  their Id field (tables) or their value (strings and numbers).
+
+	Delta.Apply(root, ops) -> (newRoot, changed) or (nil, problem)
+	  Never changes `root` or anything inside it: tables along each changed
+	  path are copied and everything else is shared, so code still holding the
+	  old copy keeps seeing the old values. `changed` is a set of the top-level
+	  keys that were touched, plus "Key.SubKey" for the second level
+	  (e.g. changed["Slots.Slot2"]). Returns nil if an op doesn't fit `root`
+	  (the copies were out of step), so the caller can ask for a full copy.
+
+	Tables are treated as plain data: lists (1..n) or string-keyed records,
+	like everything in a save.
+]]
+
+local Delta = {}
+
+Delta.MaxShift = 8 -- how far back to look for items dropped from the front of a list
+
+local function copy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local result = {}
+	for key, item in pairs(value) do
+		result[key] = copy(item)
+	end
+	return result
+end
+
+-- What identifies a list item when looking for items dropped from the front.
+local function keyOf(value)
+	if type(value) == "table" then
+		return value.Id
+	end
+	return value
+end
+
+local function emit(ops, path, depth: number, op)
+	op.P = table.move(path, 1, depth, 1, {})
+	table.insert(ops, op)
+end
+
+local diffValue
+
+local function diffTable(old, new, path, depth: number, ops)
+	-- A list that lost items from its front?
+	local shift = 0
+	if old[1] ~= nil and new[1] ~= nil then
+		local first = keyOf(new[1])
+		if first ~= nil and keyOf(old[1]) ~= first then
+			for k = 1, math.min(Delta.MaxShift, #old - 1) do
+				if keyOf(old[k + 1]) == first then
+					shift = k
+					break
+				end
+			end
+		end
+	end
+	if shift > 0 then
+		emit(ops, path, depth, { S = shift })
+		local newCount, oldCount = #new, #old - shift
+		for i = 1, newCount do
+			path[depth + 1] = i
+			diffValue(old[i + shift], new[i], path, depth + 1, ops)
+		end
+		for i = newCount + 1, oldCount do
+			path[depth + 1] = i
+			emit(ops, path, depth + 1, { X = true })
+		end
+		return
+	end
+	for key, value in pairs(new) do
+		path[depth + 1] = key
+		diffValue(old[key], value, path, depth + 1, ops)
+	end
+	for key in pairs(old) do
+		if new[key] == nil then
+			path[depth + 1] = key
+			emit(ops, path, depth + 1, { X = true })
+		end
+	end
+end
+
+function diffValue(old, new, path, depth: number, ops)
+	if old == new then
+		return
+	end
+	if type(old) == "table" and type(new) == "table" then
+		if next(new) ~= nil then
+			diffTable(old, new, path, depth, ops)
+		elseif next(old) ~= nil then
+			emit(ops, path, depth, { V = {} }) -- emptied: one op, not one per item
+		end
+	else
+		emit(ops, path, depth, { V = copy(new) })
+	end
+end
+
+function Delta.Diff(old, new)
+	local ops = {}
+	diffTable(old, new, {}, 0, ops)
+	return ops
+end
+
+function Delta.Apply(root, ops)
+	if type(root) ~= "table" or type(ops) ~= "table" then
+		return nil, "bad arguments"
+	end
+	local owned = {} -- tables copied during this Apply, which are safe to change
+	local function own(t)
+		if owned[t] then
+			return t
+		end
+		local c = table.clone(t)
+		owned[c] = true
+		return c
+	end
+	local newRoot = own(root)
+	local changed = {}
+	for _, op in ipairs(ops) do
+		local path = type(op) == "table" and op.P
+		if type(path) ~= "table" or #path == 0 then
+			return nil, "bad op"
+		end
+		local last = #path
+		-- Walk to the table that holds the target, copying on the way down.
+		local node = newRoot
+		for i = 1, last - 1 do
+			local child = node[path[i]]
+			if type(child) ~= "table" then
+				return nil, "missing " .. tostring(path[i])
+			end
+			child = own(child)
+			node[path[i]] = child
+			node = child
+		end
+		local key = path[last]
+		if op.S ~= nil then
+			local list = node[key]
+			if type(list) ~= "table" or type(op.S) ~= "number" or op.S < 1 or op.S > #list then
+				return nil, "bad shift"
+			end
+			local shifted = table.move(list, op.S + 1, #list, 1, {})
+			owned[shifted] = true
+			node[key] = shifted
+		elseif op.X then
+			node[key] = nil
+		else
+			node[key] = op.V
+		end
+		changed[path[1]] = true
+		if last >= 2 then
+			changed[tostring(path[1]) .. "." .. tostring(path[2])] = true
+		end
+	end
+	return newRoot, changed
+end
+
+return Delta
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="32">
+          <Properties>
             <string name="Name">Endings</string>
             <string name="Source"><![CDATA[--[[
 	Endings  (ReplicatedStorage.Shared.Util.Endings)
@@ -3067,7 +3259,7 @@ return Endings
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">Format</string>
             <string name="Source"><![CDATA[--[[
@@ -3120,7 +3312,7 @@ return Format
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="33">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">Futures</string>
             <string name="Source"><![CDATA[--[[
@@ -3534,7 +3726,7 @@ return Futures
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">People</string>
             <string name="Source"><![CDATA[--[[
@@ -3758,7 +3950,7 @@ return People
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">Signal</string>
             <string name="Source"><![CDATA[--[[
@@ -3831,7 +4023,7 @@ return Signal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">StatMath</string>
             <string name="Source"><![CDATA[--[[
@@ -3909,7 +4101,7 @@ return StatMath
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="37">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">Style</string>
             <string name="Source"><![CDATA[--[[
@@ -3975,7 +4167,7 @@ return Style
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="39">
           <Properties>
             <string name="Name">TableUtil</string>
             <string name="Source"><![CDATA[--[[
@@ -4214,19 +4406,19 @@ return TableUtil
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="39">
+  <Item class="ServerScriptService" referent="40">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Folder" referent="40">
+    <Item class="Folder" referent="41">
       <Properties>
         <string name="Name">Server</string>
       </Properties>
-      <Item class="Folder" referent="41">
+      <Item class="Folder" referent="42">
         <Properties>
           <string name="Name">Content</string>
         </Properties>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">CityEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -4266,7 +4458,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">Events</string>
             <string name="Source"><![CDATA[--[[
@@ -4387,7 +4579,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">GroupScenarios</string>
             <string name="Source"><![CDATA[--[[
@@ -4635,7 +4827,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="45">
+        <Item class="ModuleScript" referent="46">
           <Properties>
             <string name="Name">Scenarios</string>
             <string name="Source"><![CDATA[--[[
@@ -4971,7 +5163,7 @@ end
 return Scenarios
 ]]></string>
           </Properties>
-          <Item class="ModuleScript" referent="46">
+          <Item class="ModuleScript" referent="47">
             <Properties>
               <string name="Name">Adult</string>
               <string name="Source"><![CDATA[--[[
@@ -5266,7 +5458,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="47">
+          <Item class="ModuleScript" referent="48">
             <Properties>
               <string name="Name">Childhood</string>
               <string name="Source"><![CDATA[--[[
@@ -5907,7 +6099,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="48">
+          <Item class="ModuleScript" referent="49">
             <Properties>
               <string name="Name">LifeAndWork</string>
               <string name="Source"><![CDATA[--[[
@@ -6429,7 +6621,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="49">
+          <Item class="ModuleScript" referent="50">
             <Properties>
               <string name="Name">MiddleAge</string>
               <string name="Source"><![CDATA[--[[
@@ -6671,7 +6863,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="50">
+          <Item class="ModuleScript" referent="51">
             <Properties>
               <string name="Name">Retirement</string>
               <string name="Source"><![CDATA[--[[
@@ -6834,7 +7026,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="51">
+          <Item class="ModuleScript" referent="52">
             <Properties>
               <string name="Name">Teen</string>
               <string name="Source"><![CDATA[--[[
@@ -7089,7 +7281,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="52">
+          <Item class="ModuleScript" referent="53">
             <Properties>
               <string name="Name">YoungAdult</string>
               <string name="Source"><![CDATA[--[[
@@ -7383,7 +7575,7 @@ return {
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="53">
+        <Item class="ModuleScript" referent="54">
           <Properties>
             <string name="Name">Twists</string>
             <string name="Source"><![CDATA[--[[
@@ -7443,11 +7635,11 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="54">
+      <Item class="Folder" referent="55">
         <Properties>
           <string name="Name">Lib</string>
         </Properties>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">Actions</string>
             <string name="Source"><![CDATA[--[[
@@ -7737,7 +7929,7 @@ return Actions
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="56">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">CoinRewards</string>
             <string name="Source"><![CDATA[--[[
@@ -7784,7 +7976,7 @@ return CoinRewards
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">Conditions</string>
             <string name="Source"><![CDATA[--[[
@@ -8028,7 +8220,7 @@ return Conditions
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="58">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">Consequences</string>
             <string name="Source"><![CDATA[--[[
@@ -8642,7 +8834,7 @@ return Consequences
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">DataErasure</string>
             <string name="Source"><![CDATA[--[[
@@ -8719,7 +8911,7 @@ return DataErasure
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">Lifetime</string>
             <string name="Source"><![CDATA[--[[
@@ -8754,7 +8946,7 @@ return Lifetime
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">MockDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8871,7 +9063,7 @@ return MockDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">MockOrderedDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8932,7 +9124,7 @@ return MockOrderedDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">RandomEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -9007,7 +9199,7 @@ return RandomEvents
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">RequestGuard</string>
             <string name="Source"><![CDATA[--[[
@@ -9083,7 +9275,7 @@ return RequestGuard
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">Reveal</string>
             <string name="Source"><![CDATA[--[[
@@ -9529,7 +9721,7 @@ return Reveal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">ScenarioPicker</string>
             <string name="Source"><![CDATA[--[[
@@ -9642,7 +9834,7 @@ return ScenarioPicker
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="67">
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">SessionLock</string>
             <string name="Source"><![CDATA[--[[
@@ -9754,7 +9946,7 @@ return SessionLock
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">TradeLedger</string>
             <string name="Source"><![CDATA[--[[
@@ -9827,7 +10019,7 @@ return TradeLedger
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="70">
           <Properties>
             <string name="Name">TravelCheck</string>
             <string name="Source"><![CDATA[--[[
@@ -9878,7 +10070,7 @@ return TravelCheck
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="70">
+        <Item class="ModuleScript" referent="71">
           <Properties>
             <string name="Name">Validate</string>
             <string name="Source"><![CDATA[--[[
@@ -9970,7 +10162,7 @@ return Validate
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="71">
+        <Item class="ModuleScript" referent="72">
           <Properties>
             <string name="Name">Yearly</string>
             <string name="Source"><![CDATA[--[[
@@ -10163,7 +10355,7 @@ return Yearly
           </Properties>
         </Item>
       </Item>
-      <Item class="Script" referent="72">
+      <Item class="Script" referent="73">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -10224,11 +10416,11 @@ print(("[Server] CHOOSE YOUR LIFE started with %d services"):format(#services))
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="73">
+      <Item class="Folder" referent="74">
         <Properties>
           <string name="Name">Services</string>
         </Properties>
-        <Item class="ModuleScript" referent="74">
+        <Item class="ModuleScript" referent="75">
           <Properties>
             <string name="Name">ChallengeService</string>
             <string name="Source"><![CDATA[--[[
@@ -10363,7 +10555,7 @@ return ChallengeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="75">
+        <Item class="ModuleScript" referent="76">
           <Properties>
             <string name="Name">CityEventService</string>
             <string name="Source"><![CDATA[--[[
@@ -10575,7 +10767,7 @@ return CityEventService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="76">
+        <Item class="ModuleScript" referent="77">
           <Properties>
             <string name="Name">CollectibleService</string>
             <string name="Source"><![CDATA[--[[
@@ -10675,7 +10867,7 @@ return CollectibleService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="77">
+        <Item class="ModuleScript" referent="78">
           <Properties>
             <string name="Name">CosmeticsService</string>
             <string name="Source"><![CDATA[--[[
@@ -10813,7 +11005,7 @@ return CosmeticsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="78">
+        <Item class="ModuleScript" referent="79">
           <Properties>
             <string name="Name">DailyService</string>
             <string name="Source"><![CDATA[--[[
@@ -10884,7 +11076,7 @@ return DailyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="79">
+        <Item class="ModuleScript" referent="80">
           <Properties>
             <string name="Name">DataService</string>
             <string name="Source"><![CDATA[--[[
@@ -10911,7 +11103,8 @@ return DailyService
 	  whose load finishes while the server is closing; long retry waits are
 	  skipped then, so everything fits in Roblox's 30-second window).
 	• Saves requested while another save is running are merged into one.
-	• Replicates a sanitized snapshot to the owning client only (throttled).
+	• Sends the owning client its data once, then only what changed
+	  (Shared/Util/Delta), throttled. Nobody else ever gets it.
 	• Falls back to an in-memory MockDataStore in Studio when API access is off.
 
 	Other services must change data ONLY through DataService.Update(player, fn).
@@ -10926,6 +11119,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local DataTemplate = require(Shared.Data.DataTemplate)
+local Delta = require(Shared.Util.Delta)
 local TableUtil = require(Shared.Util.TableUtil)
 local Signal = require(Shared.Util.Signal)
 local Net = require(Shared.Net)
@@ -10952,7 +11146,9 @@ type Entry = {
 	Released: boolean,
 	LockLost: boolean,
 	ReplicationQueued: boolean,
-	SentHistoryKey: string?,
+	Sent: any?, -- what the client was last sent (see Replication)
+	SentSeq: number?,
+	LoadedAt: number,
 	Generation: number, -- bumped by every Update
 	SavedGeneration: number, -- the Generation the last successful save started from
 	LastSaveOk: boolean,
@@ -11235,39 +11431,71 @@ local function retryRelease(userId: number, job: Release)
 end
 
 -- ===== Replication =====
--- What the owning client is allowed to see. Server-only fields are stripped.
-local function historyKey(data): string
-	local history = data.LifeHistory or {}
-	local last = history[#history]
-	return #history .. ":" .. tostring(last and last.Id or 0)
+--[[
+	What the owning client is allowed to see: everything except the receipt
+	log and each life's RNG seed. The client gets it in two ways:
+	• A full copy: whenever the client asks (GetData, which it does when its
+	  scripts start), or pushed as DataSnapshot(data, seq) if it hasn't asked
+	  within Config.FirstCopyFallback seconds of the profile loading.
+	• DataPatch({ Seq, Ops }): after that, only what changed since the last
+	  thing sent (Shared/Util/Delta). The server keeps a copy of what it last
+	  sent (entry.Sent) to compare with. The client applies patches in Seq
+	  order and asks for a fresh snapshot if one is missing.
+]]
+local function clientView(data)
+	local view = table.clone(data)
+	view.ProcessedReceipts = nil
+	local slots = table.clone(data.Slots)
+	for _, slotId in ipairs(DataTemplate.SlotIds) do
+		local life = slots[slotId]
+		if type(life) == "table" then
+			life = table.clone(life)
+			life.Seed = nil -- never reveal the RNG seed
+			slots[slotId] = life
+		end
+	end
+	view.Slots = slots
+	return view
 end
 
---[[
-	When `omitHistory` is true, LifeHistory (up to ~75 KB) is left out and
-	`HistoryUnchanged = true` is set instead; the client keeps its copy.
-	This keeps the frequent pushes after every decision small.
-]]
-function DataService.Snapshot(player: Player, omitHistory: boolean?)
+-- A full copy for the client. Also becomes the base later patches build on.
+local function fullSnapshot(entry)
+	local snapshot = TableUtil.DeepCopy(clientView(entry.Data))
+	entry.Sent = snapshot -- never changed in place: Delta.Apply copies what it changes
+	entry.SentSeq = (entry.SentSeq or 0) + 1
+	return snapshot, entry.SentSeq
+end
+
+function DataService.Snapshot(player: Player)
 	local entry = entries[player]
 	if not entry then
 		return nil
 	end
-	local snapshot = {}
-	for key, value in pairs(entry.Data) do
-		if key ~= "ProcessedReceipts" and not (omitHistory and key == "LifeHistory") then
-			snapshot[key] = TableUtil.DeepCopy(value)
+	return TableUtil.DeepCopy(clientView(entry.Data))
+end
+
+local function sendChanges(player: Player, entry)
+	if not entry.Sent then
+		-- The client asks for its first full copy itself (GetData) as soon as
+		-- its scripts start, so don't send a second one. If it hasn't asked
+		-- after Config.FirstCopyFallback seconds, send one anyway.
+		if os.clock() - entry.LoadedAt >= Config.FirstCopyFallback then
+			Net.Fire("DataSnapshot", player, fullSnapshot(entry))
 		end
+		return
 	end
-	if omitHistory then
-		snapshot.HistoryUnchanged = true
+	local ops = Delta.Diff(entry.Sent, clientView(entry.Data))
+	if #ops == 0 then
+		return
 	end
-	for _, slotId in ipairs(DataTemplate.SlotIds) do
-		local life = snapshot.Slots[slotId]
-		if type(life) == "table" then
-			life.Seed = nil -- never reveal the RNG seed
-		end
+	local sent = Delta.Apply(entry.Sent, ops)
+	if not sent then -- can't happen (the ops were made from entry.Sent), but never send a broken patch
+		Net.Fire("DataSnapshot", player, fullSnapshot(entry))
+		return
 	end
-	return snapshot
+	entry.Sent = sent
+	entry.SentSeq += 1
+	Net.Fire("DataPatch", player, { Seq = entry.SentSeq, Ops = ops })
 end
 
 local function replicate(player: Player)
@@ -11280,10 +11508,7 @@ local function replicate(player: Player)
 		entry.ReplicationQueued = false
 		if entries[player] == entry and player.Parent then
 			DataService.Changed:Fire(player)
-			local key = historyKey(entry.Data)
-			local omit = entry.SentHistoryKey == key
-			entry.SentHistoryKey = key
-			Net.Fire("DataSnapshot", player, DataService.Snapshot(player, omit))
+			sendChanges(player, entry)
 		end
 	end)
 end
@@ -11397,6 +11622,7 @@ local function onPlayerAdded(player: Player)
 		Released = false,
 		LockLost = false,
 		ReplicationQueued = false,
+		LoadedAt = os.clock(),
 		Generation = if unsaved then 1 else 0,
 		SavedGeneration = 0,
 		LastSaveOk = not unsaved,
@@ -11413,7 +11639,11 @@ local function onPlayerAdded(player: Player)
 	end
 
 	DataService.ProfileLoaded:Fire(player, data)
-	replicate(player)
+	task.delay(Config.FirstCopyFallback, function()
+		if entries[player] == entry and player.Parent and not entry.Sent then
+			sendChanges(player, entry)
+		end
+	end)
 end
 
 local function onPlayerRemoving(player: Player)
@@ -11498,10 +11728,10 @@ function DataService.Start()
 			return false, "NotLoaded"
 		end
 		local entry = entries[player]
-		if entry then
-			entry.SentHistoryKey = historyKey(entry.Data)
+		if not entry then
+			return false, "NotLoaded"
 		end
-		return true, DataService.Snapshot(player)
+		return true, fullSnapshot(entry)
 	end)
 
 	task.spawn(function()
@@ -11530,7 +11760,7 @@ return DataService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="80">
+        <Item class="ModuleScript" referent="81">
           <Properties>
             <string name="Name">LeaderboardService</string>
             <string name="Source"><![CDATA[--[[
@@ -11584,6 +11814,48 @@ local topCache = {}
 local nameCache: { [number]: string } = {}
 local friendCache: { [Player]: { Time: number, Ids: { number } } } = {}
 local valueCache = {}
+local nameCount, valueCount = 0, 0
+
+-- Names and friends' scores are kept in memory to save Roblox requests, but
+-- never more than CacheLimit of each: a long-running server forgets the
+-- oldest-looking ones (expired scores first) instead of growing forever.
+LeaderboardService.CacheLimit = 2000
+
+local function rememberName(id: number, name: string)
+	if nameCache[id] == nil then
+		if nameCount >= LeaderboardService.CacheLimit then
+			table.clear(nameCache)
+			nameCount = 0
+		end
+		nameCount += 1
+	end
+	nameCache[id] = name
+end
+
+local function rememberValue(key: string, entry)
+	if valueCache[key] == nil then
+		if valueCount >= LeaderboardService.CacheLimit then
+			local now = os.clock()
+			for k, v in pairs(valueCache) do
+				if now - v.Time >= LeaderboardService.FriendCacheSeconds then
+					valueCache[k] = nil
+					valueCount -= 1
+				end
+			end
+			if valueCount >= LeaderboardService.CacheLimit then
+				table.clear(valueCache)
+				valueCount = 0
+			end
+		end
+		valueCount += 1
+	end
+	valueCache[key] = entry
+end
+
+-- How many names and friends' scores are cached (for tests).
+function LeaderboardService.CacheSizes(): (number, number)
+	return nameCount, valueCount
+end
 
 local function usingMock(): boolean
 	return DataService.UsingMockStore == true
@@ -11664,7 +11936,7 @@ local function resolveNames(ids: { number })
 	for _, id in ipairs(ids) do
 		local player = playerById(id)
 		if player then
-			nameCache[id] = player.DisplayName or player.Name
+			rememberName(id, player.DisplayName or player.Name)
 		elseif not nameCache[id] then
 			table.insert(missing, id)
 		end
@@ -11675,7 +11947,7 @@ local function resolveNames(ids: { number })
 		end)
 		if ok and type(infos) == "table" then
 			for _, info in ipairs(infos) do
-				nameCache[info.Id] = info.DisplayName or info.Username
+				rememberName(info.Id, info.DisplayName or info.Username)
 			end
 		end
 	end
@@ -11728,7 +12000,7 @@ local function friendIds(player: Player): { number }
 		if okPage and type(page) == "table" then
 			for _, friend in ipairs(page) do
 				table.insert(ids, friend.Id)
-				nameCache[friend.Id] = friend.DisplayName or friend.Username
+				rememberName(friend.Id, friend.DisplayName or friend.Username)
 			end
 		end
 	end
@@ -11760,7 +12032,7 @@ function LeaderboardService.Friends(player: Player, boardId: string)
 				lookups += 1
 				local ok, value = pcall(s.GetAsync, s, tostring(id))
 				cached = { Time = os.clock(), Value = if ok then value else nil }
-				valueCache[key] = cached
+				rememberValue(key, cached)
 			end
 			if cached and type(cached.Value) == "number" then
 				table.insert(entries, { UserId = id, Name = nameCache[id] or ("Player " .. id), Value = cached.Value })
@@ -11906,7 +12178,7 @@ return LeaderboardService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="81">
+        <Item class="ModuleScript" referent="82">
           <Properties>
             <string name="Name">LifeService</string>
             <string name="Source"><![CDATA[--[[
@@ -12487,7 +12759,7 @@ return LifeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="82">
+        <Item class="ModuleScript" referent="83">
           <Properties>
             <string name="Name">NPCService</string>
             <string name="Source"><![CDATA[--[[
@@ -12497,12 +12769,15 @@ return LifeService
 	  • R15 characters built with Players:CreateHumanoidModelFromDescription
 	    (skin, shirt and trouser colours), with simple hair and hats, a name tag
 	    and a "Talk" ProximityPrompt (attribute CYL_NPC = id);
-	  • idle animation plus a wave / point / dance now and then;
 	  • six townsfolk walk loops round town (World.WalkLoops).
-	Animations are Roblox's default R15 animations; if one can't load the
-	character simply stands still.
+	The server doesn't animate anyone. Each rig is tagged CYL_NPCRig, with
+	attribute CYL_Gesture ("Wave" / "Point" / "Dance", or none) and
+	CYL_Walker on walkers; each player's device plays the idle, gesture and
+	walk animations for people near its camera (NPCAnimController), which
+	is much cheaper than every device animating all 34 people all the time.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -12515,13 +12790,7 @@ local WorldService = require(script.Parent.WorldService)
 local NPCService = {}
 NPCService.Priority = 18
 
-NPCService.Animations = {
-	Idle = "rbxassetid://507766666",
-	Walk = "rbxassetid://507777826",
-	Wave = "rbxassetid://507770239",
-	Point = "rbxassetid://507770453",
-	Dance = "rbxassetid://507771019",
-}
+NPCService.Animations = NPCs.Animations -- played by each client (NPCAnimController)
 
 local rigs: { [string]: Model } = {}
 local folder: Folder? = nil
@@ -12727,48 +12996,15 @@ local function talkPrompt(rig: Model, npc)
 	prompt.Parent = root
 end
 
-local function load(rig: Model, key: string)
-	local humanoid = rig:FindFirstChildOfClass("Humanoid")
-	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-	if not animator then
-		return nil
+-- What each client needs to animate this person (see NPCAnimController).
+local function markForAnimation(rig: Model, npc, walker: boolean)
+	if npc.Anim == "Wave" or npc.Anim == "Point" or npc.Anim == "Dance" then
+		rig:SetAttribute("CYL_Gesture", npc.Anim)
 	end
-	local ok, track = pcall(function()
-		local animation = Instance.new("Animation")
-		animation.Name = key
-		animation.AnimationId = NPCService.Animations[key]
-		return animator:LoadAnimation(animation)
-	end)
-	return if ok then track else nil
-end
-
-local function animate(rig: Model, npc)
-	local idle = load(rig, "Idle")
-	if idle then
-		idle.Looped = true
-		idle:Play()
+	if walker then
+		rig:SetAttribute("CYL_Walker", true)
 	end
-	local gestureKey = npc.Anim
-	if gestureKey == "Dance" then
-		local dance = load(rig, "Dance")
-		if dance then
-			dance.Looped = true
-			dance:Play()
-		end
-	elseif gestureKey == "Wave" or gestureKey == "Point" then
-		local gesture = load(rig, gestureKey)
-		if gesture then
-			task.spawn(function()
-				local rng = Random.new(#npc.Id * 97)
-				while rig.Parent do
-					task.wait(rng:NextNumber(8, 16))
-					if rig.Parent then
-						gesture:Play()
-					end
-				end
-			end)
-		end
-	end
+	CollectionService:AddTag(rig, "CYL_NPCRig")
 end
 
 local function standingCFrame(rig: Model, anchor: BasePart): CFrame
@@ -12795,6 +13031,7 @@ local function spawnAt(npc, place, anchored: boolean): Model
 	decorate(rig, npc.Looks or {})
 	nameTag(rig, npc)
 	talkPrompt(rig, npc)
+	markForAnimation(rig, npc, not anchored)
 	rig.Parent = folder
 	if root and not anchored then
 		pcall(function()
@@ -12802,7 +13039,6 @@ local function spawnAt(npc, place, anchored: boolean): Model
 		end)
 	end
 	rigs[npc.Id] = rig
-	animate(rig, npc)
 	return rig
 end
 
@@ -12852,19 +13088,6 @@ local function walk(rig: Model, loop)
 		return
 	end
 	humanoid.WalkSpeed = loop.Speed or 7
-	local walkTrack = load(rig, "Walk")
-	if walkTrack then
-		walkTrack.Looped = true
-	end
-	humanoid.Running:Connect(function(speed)
-		if walkTrack then
-			if speed > 0.5 and not walkTrack.IsPlaying then
-				walkTrack:Play()
-			elseif speed <= 0.5 and walkTrack.IsPlaying then
-				walkTrack:Stop()
-			end
-		end
-	end)
 	local district = World.ById[loop.District]
 	local points = {}
 	for _, p in ipairs(loop.Points) do
@@ -12927,7 +13150,7 @@ return NPCService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="83">
+        <Item class="ModuleScript" referent="84">
           <Properties>
             <string name="Name">PartyService</string>
             <string name="Source"><![CDATA[--[[
@@ -13837,7 +14060,7 @@ return PartyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="84">
+        <Item class="ModuleScript" referent="85">
           <Properties>
             <string name="Name">PlotService</string>
             <string name="Source"><![CDATA[--[[
@@ -14035,7 +14258,7 @@ return PlotService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="85">
+        <Item class="ModuleScript" referent="86">
           <Properties>
             <string name="Name">ProfileService</string>
             <string name="Source"><![CDATA[--[[
@@ -14168,7 +14391,7 @@ return ProfileService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="86">
+        <Item class="ModuleScript" referent="87">
           <Properties>
             <string name="Name">ProgressService</string>
             <string name="Source"><![CDATA[--[[
@@ -14374,7 +14597,7 @@ return ProgressService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="87">
+        <Item class="ModuleScript" referent="88">
           <Properties>
             <string name="Name">RevealService</string>
             <string name="Source"><![CDATA[--[[
@@ -14513,7 +14736,7 @@ return RevealService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="88">
+        <Item class="ModuleScript" referent="89">
           <Properties>
             <string name="Name">SettingsService</string>
             <string name="Source"><![CDATA[--[[
@@ -14603,7 +14826,7 @@ return SettingsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="89">
+        <Item class="ModuleScript" referent="90">
           <Properties>
             <string name="Name">ShopService</string>
             <string name="Source"><![CDATA[--[[
@@ -14737,7 +14960,7 @@ return ShopService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="90">
+        <Item class="ModuleScript" referent="91">
           <Properties>
             <string name="Name">StatService</string>
             <string name="Source"><![CDATA[--[[
@@ -14805,7 +15028,7 @@ return StatService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="91">
+        <Item class="ModuleScript" referent="92">
           <Properties>
             <string name="Name">StoreService</string>
             <string name="Source"><![CDATA[--[[
@@ -15066,7 +15289,7 @@ return StoreService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="92">
+        <Item class="ModuleScript" referent="93">
           <Properties>
             <string name="Name">TradeService</string>
             <string name="Source"><![CDATA[--[[
@@ -15720,7 +15943,7 @@ return TradeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="93">
+        <Item class="ModuleScript" referent="94">
           <Properties>
             <string name="Name">WorldService</string>
             <string name="Source"><![CDATA[--[[
@@ -16033,11 +16256,11 @@ return WorldService
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="94">
+      <Item class="Folder" referent="95">
         <Properties>
           <string name="Name">World</string>
         </Properties>
-        <Item class="ModuleScript" referent="95">
+        <Item class="ModuleScript" referent="96">
           <Properties>
             <string name="Name">Builder</string>
             <string name="Source"><![CDATA[--[[
@@ -16053,8 +16276,11 @@ return WorldService
 	    faces cf.LookVector (-Z in its local space).
 	  • Tags (CollectionService) the client and services look for:
 	      CYL_Lamp (street lamp heads), CYL_Window (glow at night),
-	      CYL_Door (sliding door panels), CYL_Spot (interaction parts),
-	      CYL_Lock (locked-area walls), CYL_Seat.
+	      CYL_CeilingLight (lights inside buildings), CYL_Particles
+	      (decorative particles, off on Low graphics), CYL_Door (sliding
+	      door panels), CYL_Spot (interaction parts), CYL_Lock
+	      (locked-area walls), CYL_Seat.
+	  • Signs (B.Text) aren't drawn beyond B.TextDistance studs.
 	  • Spot parts carry attribute CYL_Spot = WorldSpots id.
 ]]
 
@@ -16180,6 +16406,7 @@ function B.Ball(parent: Instance, name: string, position: Vector3, diameter: num
 end
 
 -- ===== Text =====
+B.TextDistance = 160 -- studs from the camera beyond which signs aren't drawn
 function B.Text(part: BasePart, face, text: string, options)
 	options = options or {}
 	local gui = Instance.new("SurfaceGui")
@@ -16188,6 +16415,7 @@ function B.Text(part: BasePart, face, text: string, options)
 	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 	gui.PixelsPerStud = options.PixelsPerStud or 30
 	gui.LightInfluence = options.LightInfluence or 0.2
+	gui.MaxDistance = options.MaxDistance or B.TextDistance -- not drawn from across town
 	gui.Parent = part
 	local label = Instance.new("TextLabel")
 	label.Name = "Label"
@@ -16324,6 +16552,7 @@ function B.Fountain(parent: Instance, position: Vector3, diameter: number?)
 	spray.SpreadAngle = Vector2.new(25, 25)
 	spray.Acceleration = Vector3.new(0, -30, 0)
 	spray.Parent = bowl
+	CollectionService:AddTag(spray, "CYL_Particles") -- off on Low graphics
 	return model
 end
 
@@ -16556,7 +16785,7 @@ function B.Building(parent: Instance, spec)
 
 	-- Ceiling light
 	if spec.Light ~= false then
-		local lamp = B.Part(model, { Name = "CeilingLight", Size = Vector3.new(3, 0.3, 3), CFrame = base * CFrame.new(0, wallH - 0.3, 0), Color = "#FFF8E1", Material = Enum.Material.Neon, CanCollide = false })
+		local lamp = B.Part(model, { Name = "CeilingLight", Size = Vector3.new(3, 0.3, 3), CFrame = base * CFrame.new(0, wallH - 0.3, 0), Color = "#FFF8E1", Material = Enum.Material.Neon, CanCollide = false, Tag = "CYL_CeilingLight" })
 		local light = Instance.new("PointLight")
 		light.Name = "Light"
 		light.Range = math.min(40, math.max(w, d) * 0.7)
@@ -16642,11 +16871,11 @@ return B
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="96">
+        <Item class="Folder" referent="97">
           <Properties>
             <string name="Name">Districts</string>
           </Properties>
-          <Item class="ModuleScript" referent="97">
+          <Item class="ModuleScript" referent="98">
             <Properties>
               <string name="Name">CareerRow</string>
               <string name="Source"><![CDATA[--[[
@@ -16777,7 +17006,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="98">
+          <Item class="ModuleScript" referent="99">
             <Properties>
               <string name="Name">Downtown</string>
               <string name="Source"><![CDATA[--[[
@@ -16916,7 +17145,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="99">
+          <Item class="ModuleScript" referent="100">
             <Properties>
               <string name="Name">Harbour</string>
               <string name="Source"><![CDATA[--[[
@@ -17037,7 +17266,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="100">
+          <Item class="ModuleScript" referent="101">
             <Properties>
               <string name="Name">Hospital</string>
               <string name="Source"><![CDATA[--[[
@@ -17105,7 +17334,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="101">
+          <Item class="ModuleScript" referent="102">
             <Properties>
               <string name="Name">Park</string>
               <string name="Source"><![CDATA[--[[
@@ -17225,7 +17454,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="102">
+          <Item class="ModuleScript" referent="103">
             <Properties>
               <string name="Name">Plaza</string>
               <string name="Source"><![CDATA[--[[
@@ -17312,7 +17541,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="103">
+          <Item class="ModuleScript" referent="104">
             <Properties>
               <string name="Name">Residential</string>
               <string name="Source"><![CDATA[--[[
@@ -17389,7 +17618,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="104">
+          <Item class="ModuleScript" referent="105">
             <Properties>
               <string name="Name">School</string>
               <string name="Source"><![CDATA[--[[
@@ -17485,7 +17714,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="105">
+          <Item class="ModuleScript" referent="106">
             <Properties>
               <string name="Name">University</string>
               <string name="Source"><![CDATA[--[[
@@ -17561,7 +17790,7 @@ end
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="106">
+        <Item class="ModuleScript" referent="107">
           <Properties>
             <string name="Name">Homes</string>
             <string name="Source"><![CDATA[--[[
@@ -17769,7 +17998,7 @@ return Homes
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="107">
+        <Item class="ModuleScript" referent="108">
           <Properties>
             <string name="Name">Town</string>
             <string name="Source"><![CDATA[--[[
@@ -17849,13 +18078,33 @@ local function buildGround(world: Folder)
 	return ground
 end
 
+--[[
+	The water blocks: the sea round the island (out to SeaHalf) and the bay,
+	but not under the land, where it could never be seen and would still
+	cost every device memory and drawing time.
+]]
+Town.SeaHalf = 520
+function Town.SeaBlocks(): { { Centre: Vector3, Size: Vector3 } }
+	local L, S, bay = Town.LandHalf, Town.SeaHalf, Town.BayCorner
+	local height = Town.WaterTop - Town.SeaFloor
+	local y = Town.SeaFloor + height / 2
+	local band = S - L
+	return {
+		{ Centre = Vector3.new(0, y, -(L + band / 2)), Size = Vector3.new(2 * S, height, band) }, -- north
+		{ Centre = Vector3.new(0, y, L + band / 2), Size = Vector3.new(2 * S, height, band) }, -- south
+		{ Centre = Vector3.new(-(L + band / 2), y, 0), Size = Vector3.new(band, height, 2 * L) }, -- west
+		{ Centre = Vector3.new(L + band / 2, y, 0), Size = Vector3.new(band, height, 2 * L) }, -- east
+		{ Centre = Vector3.new((bay + L) / 2, y, (bay + L) / 2), Size = Vector3.new(L - bay, height, L - bay) }, -- the bay
+	}
+end
+
 local function buildSea(world: Folder)
 	local terrain = workspace.Terrain
-	local half = 520
-	local height = Town.WaterTop - Town.SeaFloor
-	pcall(function()
-		terrain:FillBlock(CFrame.new(0, Town.SeaFloor + height / 2, 0), Vector3.new(half * 2, height, half * 2), Enum.Material.Water)
-	end)
+	for _, block in ipairs(Town.SeaBlocks()) do
+		pcall(function()
+			terrain:FillBlock(CFrame.new(block.Centre), block.Size, Enum.Material.Water)
+		end)
+	end
 	-- A sandy slope from the beach into the bay.
 	local coast = world.Ground
 	local run, drop = 18, 8
@@ -17983,23 +18232,23 @@ return Town
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="108">
+  <Item class="StarterPlayer" referent="109">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="109">
+    <Item class="StarterPlayerScripts" referent="110">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="110">
+      <Item class="Folder" referent="111">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="Folder" referent="111">
+        <Item class="Folder" referent="112">
           <Properties>
             <string name="Name">Controllers</string>
           </Properties>
-          <Item class="ModuleScript" referent="112">
+          <Item class="ModuleScript" referent="113">
             <Properties>
               <string name="Name">AchievementsController</string>
               <string name="Source"><![CDATA[--[[
@@ -18035,7 +18284,7 @@ local UIController = require(script.Parent.UIController)
 local AchievementsController = {}
 AchievementsController.Priority = 62
 
-local frame: CanvasGroup
+local frame: Frame
 local tab = "Achievements"
 local category: string? = nil
 
@@ -18252,8 +18501,10 @@ function AchievementsController.Init()
 end
 
 function AchievementsController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Achievements" then
+	DataController.Changed:Connect(function(_, changed)
+		-- Progress can come from almost anywhere in the save, but not from settings,
+		-- privacy, the tutorial or the notification inbox.
+		if UIController.Current() == "Achievements" and DataController.Touches(changed, "Achievements", "Challenges", "Collectibles", "Daily", "Lifetime", "Inventory", "Slots", "LifeHistory", "Coins") then
 			AchievementsController.Render()
 		end
 	end)
@@ -18268,7 +18519,7 @@ return AchievementsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="113">
+          <Item class="ModuleScript" referent="114">
             <Properties>
               <string name="Name">AmbienceController</string>
               <string name="Source"><![CDATA[--[[
@@ -18399,7 +18650,7 @@ return AmbienceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="114">
+          <Item class="ModuleScript" referent="115">
             <Properties>
               <string name="Name">AudioController</string>
               <string name="Source"><![CDATA[--[[
@@ -18664,7 +18915,7 @@ return AudioController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="115">
+          <Item class="ModuleScript" referent="116">
             <Properties>
               <string name="Name">CollectiblesController</string>
               <string name="Source"><![CDATA[--[[
@@ -18672,6 +18923,7 @@ return AudioController
 	✨ Memory Stars in Lifeville: stars you've already found are hidden on
 	your screen (their prompt and sparkle switch off), and collecting one
 	asks the server (CollectibleService), which checks you're next to it.
+	On Low graphics no star sparkles (the glowing star is still easy to see).
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -18683,6 +18935,7 @@ local Collectibles = require(Shared.Data.Collectibles)
 
 local DataController = require(script.Parent.DataController)
 local AudioController = require(script.Parent.AudioController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local CollectiblesController = {}
 CollectiblesController.Priority = 69
@@ -18699,7 +18952,7 @@ local function apply(star: BasePart)
 	end
 	local sparkle = star:FindFirstChildOfClass("ParticleEmitter")
 	if sparkle then
-		sparkle.Enabled = not found
+		sparkle.Enabled = not found and not GraphicsController.IsLow()
 	end
 end
 
@@ -18743,7 +18996,12 @@ function CollectiblesController.Init() end
 
 function CollectiblesController.Start()
 	CollectionService:GetInstanceAddedSignal("CYL_Star"):Connect(apply)
-	DataController.Changed:Connect(CollectiblesController.Refresh)
+	DataController.Changed:Connect(function(_, changed)
+		if DataController.Touches(changed, "Collectibles") then
+			CollectiblesController.Refresh()
+		end
+	end)
+	GraphicsController.Changed:Connect(CollectiblesController.Refresh)
 	CollectiblesController.Refresh()
 end
 
@@ -18751,7 +19009,7 @@ return CollectiblesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="116">
+          <Item class="ModuleScript" referent="117">
             <Properties>
               <string name="Name">ControlsController</string>
               <string name="Source"><![CDATA[--[[
@@ -18801,7 +19059,7 @@ return ControlsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="117">
+          <Item class="ModuleScript" referent="118">
             <Properties>
               <string name="Name">DailyController</string>
               <string name="Source"><![CDATA[--[[
@@ -18926,53 +19184,172 @@ return DailyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="118">
+          <Item class="ModuleScript" referent="119">
             <Properties>
               <string name="Name">DataController</string>
               <string name="Source"><![CDATA[--[[
 	DataController  (StarterPlayerScripts.Client.Controllers.DataController)
-	Holds the local player's latest data snapshot sent by the server.
+	Holds the local player's latest copy of their data, sent by the server.
 	The client copy is DISPLAY-ONLY: changing it changes nothing on the server.
 
-	DataController.Changed:Connect(function(data) ... end)
+	DataController.Changed:Connect(function(data, changed) ... end)
+	  `changed` says which parts changed: a set of top-level keys plus
+	  "Key.SubKey" for the second level (e.g. changed.Inventory,
+	  changed["Slots.Slot1"]). It is nil when everything may have changed
+	  (a full copy arrived), so treat nil as "redraw".
+	DataController.Touches(changed, ...keys) -> true if any key changed (or changed is nil)
+	DataController.ActiveLifeKey()  -> e.g. "Slots.Slot1", for Touches
+	DataController.LifeChanged(changed) -> true if the active life (or which one is active) changed
 	DataController.Get()            -> data or nil
-	DataController.WaitForData()    -> data (yields until first snapshot)
+	DataController.WaitForData()    -> data (yields until the first copy)
 	DataController.GetActiveLife()  -> life table or nil
+
+	How copies arrive (see DataService): one full DataSnapshot, then
+	DataPatch messages with only what changed, numbered in order. A patch that
+	arrives early waits for the ones before it; if one is still missing after
+	a moment, a fresh full copy is fetched with GetData. Patches never change
+	the old table in place, so code still holding an old copy sees old values.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
+local Delta = require(Shared.Util.Delta)
 local Signal = require(Shared.Util.Signal)
 
 local DataController = {}
 DataController.Priority = 0
+DataController.ResyncAfter = 2 -- seconds to wait for a missing patch before fetching a full copy
 
-DataController.Changed = Signal.new() -- (data)
+DataController.Changed = Signal.new() -- (data, changed?)
 DataController.Loaded = Signal.new() -- () fired once
 
 local current = nil
+local seq = 0
+local pending: { [number]: any } = {} -- patches that arrived before the one they follow
+local resyncing = false
+local gapSince: number? = nil
 
-local function set(data)
+local function fire(changed)
+	DataController.Changed:Fire(current, changed)
+end
+
+-- Applies waiting patches that are now next in line.
+local function drain()
+	while current do
+		local nextPatch = pending[seq + 1]
+		if not nextPatch then
+			break
+		end
+		pending[seq + 1] = nil
+		local newData, changed = Delta.Apply(current, nextPatch.Ops)
+		if not newData then
+			warn("[DataController] A data update didn't fit; fetching a fresh copy (" .. tostring(changed) .. ")")
+			DataController.Resync()
+			return
+		end
+		current, seq = newData, nextPatch.Seq
+		fire(changed)
+	end
+	if next(pending) == nil then
+		gapSince = nil
+	elseif not gapSince then
+		gapSince = os.clock()
+		task.delay(DataController.ResyncAfter, function()
+			if gapSince and os.clock() - gapSince >= DataController.ResyncAfter - 0.05 then
+				DataController.Resync()
+			end
+		end)
+	end
+end
+
+-- `fresh` = a copy we just asked for: always taken, and anything waiting is dropped.
+local function set(data, newSeq, fresh: boolean?)
 	if type(data) ~= "table" then
 		return
 	end
-	-- The server leaves Life History out of updates when it hasn't changed.
-	if data.HistoryUnchanged then
-		data.HistoryUnchanged = nil
-		data.LifeHistory = if current then current.LifeHistory else {}
+	if type(newSeq) == "number" then
+		if current and newSeq <= seq and not fresh then
+			return -- older than what we have
+		end
+		seq = newSeq
+	end
+	if fresh then
+		table.clear(pending)
+		gapSince = nil
+	end
+	for patchSeq in pairs(pending) do
+		if patchSeq <= seq then
+			pending[patchSeq] = nil
+		end
 	end
 	local first = current == nil
 	current = data
-	DataController.Changed:Fire(data)
+	fire(nil)
 	if first then
 		DataController.Loaded:Fire()
 	end
+	drain()
+end
+
+local function onPatch(patch)
+	if type(patch) ~= "table" or type(patch.Seq) ~= "number" or type(patch.Ops) ~= "table" then
+		return
+	end
+	if current and patch.Seq <= seq then
+		return -- already have it (it came inside a full copy)
+	end
+	pending[patch.Seq] = patch
+	if current then
+		drain()
+	end
+end
+
+-- Fetches a full copy from the server (one request at a time).
+function DataController.Resync()
+	if resyncing then
+		return
+	end
+	resyncing = true
+	gapSince = nil
+	task.spawn(function()
+		local ok, data, newSeq = Net.Invoke("GetData")
+		resyncing = false
+		if ok then
+			set(data, newSeq, true)
+		end
+	end)
+end
+
+function DataController.Touches(changed, ...): boolean
+	if changed == nil then
+		return true
+	end
+	for i = 1, select("#", ...) do
+		local key = select(i, ...)
+		if key ~= nil and changed[key] then
+			return true
+		end
+	end
+	return false
+end
+
+function DataController.ActiveLifeKey(): string?
+	return current and current.ActiveSlot and ("Slots." .. tostring(current.ActiveSlot)) or nil
+end
+
+function DataController.LifeChanged(changed): boolean
+	return DataController.Touches(changed, "ActiveSlot", DataController.ActiveLifeKey())
 end
 
 function DataController.Get()
 	return current
+end
+
+-- The number of the last patch applied (for tests).
+function DataController.Seq(): number
+	return seq
 end
 
 function DataController.WaitForData()
@@ -18995,14 +19372,15 @@ function DataController.Init() end
 
 function DataController.Start()
 	Net.OnEvent("DataSnapshot", set)
-	-- Also ask directly, in case the first push arrived before we connected.
+	Net.OnEvent("DataPatch", onPatch)
+	-- Also ask directly, in case the first copy arrived before we connected.
 	for attempt = 1, 5 do
 		if current then
 			return
 		end
-		local ok, data = Net.Invoke("GetData")
+		local ok, data, newSeq = Net.Invoke("GetData")
 		if ok then
-			set(data)
+			set(data, newSeq)
 			return
 		end
 		task.wait(attempt)
@@ -19016,7 +19394,7 @@ return DataController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="119">
+          <Item class="ModuleScript" referent="120">
             <Properties>
               <string name="Name">DayNightController</string>
               <string name="Source"><![CDATA[--[[
@@ -19025,7 +19403,13 @@ return DataController
 	server clock (World.ClockTimeAt), so every player sees the same time with
 	no network traffic. A full day lasts World.DayLengthSeconds (12 min).
 	At dusk street lamps glow and windows light up; at dawn they switch off.
-	On Low graphics lamps glow without casting light (cheaper on phones).
+	The switch is spread over a few frames (ChunkSize parts per frame), so
+	dusk doesn't stall a phone for a frame.
+	Low graphics (cheaper on phones):
+	  • street lamps and ceiling lights (CYL_CeilingLight) glow without
+	    casting light;
+	  • windows are solid instead of see-through glass (lit ones too);
+	  • the sky moves every LowInterval seconds instead of every second.
 	DayNightController.Override(hour?) pins the time (Life Reveal showcase).
 ]]
 
@@ -19039,11 +19423,15 @@ local GraphicsController = require(script.Parent.GraphicsController)
 
 local DayNightController = {}
 DayNightController.Priority = 56
+DayNightController.Interval = 1 -- seconds between sky updates
+DayNightController.LowInterval = 10 -- on Low graphics
+DayNightController.ChunkSize = 150 -- parts changed per frame at dusk and dawn
 
 local WINDOW_NIGHT = Color3.fromRGB(255, 226, 150)
 
 local override: number? = nil
 local night: boolean? = nil
+local applyToken = 0
 local windowDay: { [BasePart]: { Color: Color3, Material: Enum.Material, Transparency: number } } = {}
 
 function DayNightController.ClockTime(): number
@@ -19065,6 +19453,14 @@ local function applyLamp(part: BasePart, on: boolean)
 	end
 end
 
+-- Lights inside buildings: on day and night (rooms need them), never on Low.
+local function applyCeiling(part: BasePart)
+	local light = part:FindFirstChildOfClass("PointLight")
+	if light then
+		light.Enabled = not GraphicsController.IsLow()
+	end
+end
+
 local function applyWindow(part: BasePart, on: boolean)
 	if not windowDay[part] then
 		windowDay[part] = { Color = part.Color, Material = part.Material, Transparency = part.Transparency }
@@ -19076,7 +19472,11 @@ local function applyWindow(part: BasePart, on: boolean)
 	if on then
 		part.Color = WINDOW_NIGHT
 		part.Material = Enum.Material.Neon
-		part.Transparency = 0.05
+		part.Transparency = 0 -- solid: see-through parts cost more to draw
+	elseif GraphicsController.IsLow() then
+		part.Color = day.Color
+		part.Material = Enum.Material.SmoothPlastic
+		part.Transparency = 0
 	else
 		part.Color = day.Color
 		part.Material = day.Material
@@ -19084,14 +19484,44 @@ local function applyWindow(part: BasePart, on: boolean)
 	end
 end
 
+--[[
+	Gives every lamp, ceiling light and window its current look. The first
+	ChunkSize parts change straight away, the rest one chunk per frame; a
+	newer call (a quick switch back, or a graphics change) takes over.
+]]
 function DayNightController.ApplyAll()
+	applyToken += 1
+	local token = applyToken
 	local on = night == true
-	for _, part in ipairs(CollectionService:GetTagged("CYL_Lamp")) do
-		applyLamp(part, on)
-	end
-	for _, part in ipairs(CollectionService:GetTagged("CYL_Window")) do
-		applyWindow(part, on)
-	end
+	task.spawn(function()
+		local count = 0
+		local function step(): boolean
+			count += 1
+			if count % DayNightController.ChunkSize == 0 then
+				task.wait()
+				return token == applyToken
+			end
+			return true
+		end
+		for _, part in ipairs(CollectionService:GetTagged("CYL_Lamp")) do
+			applyLamp(part, on)
+			if not step() then
+				return
+			end
+		end
+		for _, part in ipairs(CollectionService:GetTagged("CYL_CeilingLight")) do
+			applyCeiling(part)
+			if not step() then
+				return
+			end
+		end
+		for _, part in ipairs(CollectionService:GetTagged("CYL_Window")) do
+			applyWindow(part, on)
+			if not step() then
+				return
+			end
+		end
+	end)
 end
 
 function DayNightController.Step()
@@ -19102,6 +19532,11 @@ function DayNightController.Step()
 		night = isNight
 		DayNightController.ApplyAll()
 	end
+end
+
+-- Seconds until the next sky update.
+function DayNightController.CurrentInterval(): number
+	return if GraphicsController.IsLow() then DayNightController.LowInterval else DayNightController.Interval
 end
 
 -- Pins the sky to `hour` (nil returns to the shared clock).
@@ -19116,15 +19551,14 @@ function DayNightController.Start()
 	CollectionService:GetInstanceAddedSignal("CYL_Lamp"):Connect(function(part)
 		applyLamp(part, night == true)
 	end)
+	CollectionService:GetInstanceAddedSignal("CYL_CeilingLight"):Connect(applyCeiling)
 	CollectionService:GetInstanceAddedSignal("CYL_Window"):Connect(function(part)
-		if night then
-			applyWindow(part, true)
-		end
+		applyWindow(part, night == true)
 	end)
 	GraphicsController.Changed:Connect(DayNightController.ApplyAll)
 	DayNightController.Step()
 	while true do
-		task.wait(1)
+		task.wait(DayNightController.CurrentInterval())
 		DayNightController.Step()
 	end
 end
@@ -19133,7 +19567,7 @@ return DayNightController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="120">
+          <Item class="ModuleScript" referent="121">
             <Properties>
               <string name="Name">DecisionController</string>
               <string name="Source"><![CDATA[--[[
@@ -19216,9 +19650,10 @@ local function invoke(name: string, ...)
 end
 
 -- ===== View helpers =====
--- Views are plain Frames (not CanvasGroups): the Game screen is already a
--- CanvasGroup, and nesting them costs texture memory on mobile. Entry motion
--- comes from Anim.Pop on each view's main elements instead.
+-- Views are plain Frames (not CanvasGroups): a CanvasGroup redraws all of
+-- its contents whenever anything inside changes, and the typewriter changes
+-- the text every frame. Entry motion comes from Anim.Pop on each view's
+-- main elements instead.
 local function newView(): Frame
 	if view then
 		view:Destroy()
@@ -20222,7 +20657,7 @@ return DecisionController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="121">
+          <Item class="ModuleScript" referent="122">
             <Properties>
               <string name="Name">DialogueController</string>
               <string name="Source"><![CDATA[--[[
@@ -20363,7 +20798,7 @@ return DialogueController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="122">
+          <Item class="ModuleScript" referent="123">
             <Properties>
               <string name="Name">DoorsController</string>
               <string name="Source"><![CDATA[--[[
@@ -20372,6 +20807,7 @@ return DialogueController
 	builder): each panel slides open when any character comes within
 	OpenDistance studs and closes again after they leave. Panels never
 	collide, so nobody can get stuck; the animation runs on each client.
+	On Low graphics the panels are solid instead of see-through glass.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -20381,19 +20817,33 @@ local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Anim = require(UILib.Anim)
 
 local ExploreController = require(script.Parent.ExploreController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local DoorsController = {}
 DoorsController.Priority = 58
 DoorsController.OpenDistance = 11
 
-local doors: { [BasePart]: { Closed: CFrame, Open: CFrame, IsOpen: boolean } } = {}
+type Door = { Closed: CFrame, Open: CFrame, IsOpen: boolean, Material: Enum.Material, Transparency: number }
+local doors: { [BasePart]: Door } = {}
+
+local function applyLook(panel: BasePart, door: Door)
+	if GraphicsController.IsLow() then
+		panel.Material = Enum.Material.SmoothPlastic
+		panel.Transparency = 0
+	else
+		panel.Material = door.Material
+		panel.Transparency = door.Transparency
+	end
+end
 
 local function track(panel: BasePart)
 	if doors[panel] then
 		return
 	end
 	local slide = panel:GetAttribute("SlideX") or 2
-	doors[panel] = { Closed = panel.CFrame, Open = panel.CFrame * CFrame.new(slide, 0, 0), IsOpen = false }
+	local door = { Closed = panel.CFrame, Open = panel.CFrame * CFrame.new(slide, 0, 0), IsOpen = false, Material = panel.Material, Transparency = panel.Transparency }
+	doors[panel] = door
+	applyLook(panel, door)
 	panel.Destroying:Connect(function()
 		doors[panel] = nil
 	end)
@@ -20435,6 +20885,11 @@ function DoorsController.Start()
 		track(panel)
 	end
 	CollectionService:GetInstanceAddedSignal("CYL_Door"):Connect(track)
+	GraphicsController.Changed:Connect(function()
+		for panel, door in pairs(doors) do
+			applyLook(panel, door)
+		end
+	end)
 	while true do
 		task.wait(0.2)
 		if ExploreController.IsExploring() then
@@ -20447,7 +20902,7 @@ return DoorsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="123">
+          <Item class="ModuleScript" referent="124">
             <Properties>
               <string name="Name">ExploreController</string>
               <string name="Source"><![CDATA[--[[
@@ -20502,7 +20957,7 @@ ExploreController.Priority = 53
 ExploreController.Changed = Signal.new() -- (exploring: boolean)
 ExploreController.DistrictChanged = Signal.new() -- (districtId?)
 
-local frame: CanvasGroup
+local frame: Frame
 local refs: { [string]: any } = {}
 local exploring = false
 local currentDistrict: string? = nil
@@ -20951,8 +21406,8 @@ end
 
 function ExploreController.Start()
 	ProximityPromptService.PromptTriggered:Connect(onPrompt)
-	DataController.Changed:Connect(function()
-		if exploring then
+	DataController.Changed:Connect(function(_, changed)
+		if exploring and DataController.Touches(changed, "Slots", "ActiveSlot") then
 			ExploreController.UpdateBar()
 			ExploreController.RefreshPrompts()
 			refreshPedestals()
@@ -20979,7 +21434,7 @@ return ExploreController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="124">
+          <Item class="ModuleScript" referent="125">
             <Properties>
               <string name="Name">FinanceController</string>
               <string name="Source"><![CDATA[--[[
@@ -21181,8 +21636,8 @@ function FinanceController.Init()
 end
 
 function FinanceController.Start()
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() and not busy then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and not busy and DataController.LifeChanged(changed) then
 			render()
 		end
 	end)
@@ -21192,7 +21647,7 @@ return FinanceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="125">
+          <Item class="ModuleScript" referent="126">
             <Properties>
               <string name="Name">FriendsController</string>
               <string name="Source"><![CDATA[--[[
@@ -21227,7 +21682,7 @@ local Avatar = require(UILib.Avatar)
 local FriendsController = {}
 FriendsController.Priority = 50
 
-local frame: CanvasGroup
+local frame: Frame
 local elsewhere = nil -- cached list of friends in other servers
 local busy = false
 local stateAt = os.clock() -- when the circle's state (and its cooldowns) arrived
@@ -21510,7 +21965,7 @@ return FriendsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="126">
+          <Item class="ModuleScript" referent="127">
             <Properties>
               <string name="Name">FutureController</string>
               <string name="Source"><![CDATA[--[[
@@ -21806,7 +22261,7 @@ return FutureController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="127">
+          <Item class="ModuleScript" referent="128">
             <Properties>
               <string name="Name">GatesController</string>
               <string name="Source"><![CDATA[--[[
@@ -21814,7 +22269,8 @@ return FutureController
 	Areas of Lifeville that open later in life (World.Districts UnlockStage,
 	World.Locks) are surrounded by walls tagged CYL_Lock. They are invisible
 	and walk-through on the server; on your client, the ones you haven't
-	unlocked yet become shimmering walls with "🔒 Opens in …" signs.
+	unlocked yet become shimmering walls with "🔒 Opens in …" signs
+	(plain see-through walls on Low graphics, which are cheaper to draw).
 	(The server still refuses actions there, whatever a client does.)
 	If you're standing inside an area that's locked for your life (e.g. you
 	started a new life while Downtown), you're taken back to the Plaza.
@@ -21830,10 +22286,12 @@ local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 
 local DataController = require(script.Parent.DataController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local GatesController = {}
 GatesController.Priority = 57
 GatesController.PlazaSpawn = Vector3.new(0, 4, 32)
+GatesController.LabelDistance = 160 -- studs: "Opens in …" signs aren't drawn further away
 
 local lastStage: number? = nil
 
@@ -21856,6 +22314,7 @@ local function label(wall: BasePart, face)
 		gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 		gui.PixelsPerStud = 6
 		gui.LightInfluence = 0
+		gui.MaxDistance = GatesController.LabelDistance
 		gui.Parent = wall
 		local text = Instance.new("TextLabel")
 		text.Name = "Label"
@@ -21882,6 +22341,7 @@ function GatesController.Apply(wall: BasePart, currentStage: number)
 	local open = currentStage >= info.UnlockStage
 	wall.CanCollide = not open
 	wall.Transparency = if open then 1 else 0.55
+	wall.Material = if GraphicsController.IsLow() then Enum.Material.SmoothPlastic else Enum.Material.ForceField
 	local text = ("🔒 %s · %s"):format(info.Name, World.UnlockText(info.UnlockStage))
 	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right }) do
 		local horizontalFace = face == Enum.NormalId.Front or face == Enum.NormalId.Back
@@ -21924,29 +22384,48 @@ function GatesController.Start()
 	CollectionService:GetInstanceAddedSignal("CYL_Lock"):Connect(function(wall)
 		GatesController.Apply(wall, stage())
 	end)
+	GraphicsController.Changed:Connect(function()
+		for _, wall in ipairs(CollectionService:GetTagged("CYL_Lock")) do
+			GatesController.Apply(wall, stage())
+		end
+	end)
 end
 
 return GatesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="128">
+          <Item class="ModuleScript" referent="129">
             <Properties>
               <string name="Name">GraphicsController</string>
               <string name="Source"><![CDATA[--[[
 	GraphicsController  (StarterPlayerScripts.Client.Controllers.GraphicsController)
 	Applies the Graphics setting (Auto / Low / High) on this client only.
 	Roblox doesn't let games change the engine's quality level, so this
-	controls what the game itself adds: shadows, post-processing effects
-	(Bloom, SunRays, DepthOfField, Blur) and decorative UI motion.
-	World systems (Phase 8) read GraphicsController.IsLow() before spawning
-	optional decoration such as extra NPCs or particles.
+	controls what the game itself adds. Low turns off:
+	  • shadows and post-processing effects (Bloom, SunRays, DepthOfField, Blur);
+	  • decorative particles (anything tagged CYL_Particles, e.g. the fountain)
+	    and decorative UI motion.
+	Other systems read GraphicsController.IsLow() and listen to Changed:
+	traffic (fewer cars), DayNight (no lamp or ceiling light glow casting
+	light, solid windows, a slower sky clock), Doors (solid panels), Gates
+	(plain lock walls), Collectibles (no sparkles) and NPCAnim (people stand
+	still; walkers only walk, closer to the camera).
 
-	Auto = Low on touch-only devices (phones/tablets), High elsewhere.
+	Auto picks for this device:
+	  1. the player's own Roblox graphics level (Esc menu → Settings → Graphics
+	     Quality) when they've set it by hand: AutoLowLevel or below → Low;
+	  2. otherwise Low on touch-only devices (phones/tablets), High elsewhere;
+	  3. then, on High, it watches the frame time for SampleSeconds while the
+	     3D town is on screen. If frames take longer than SlowFrameTime on
+	     average, it switches to Low once and tells the player.
+	Choosing Low or High in Settings always wins.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Signal = require(ReplicatedStorage:WaitForChild("Shared").Util.Signal)
@@ -21955,19 +22434,55 @@ local GraphicsController = {}
 GraphicsController.Priority = 3
 GraphicsController.Changed = Signal.new() -- (resolvedMode: "Low" | "High")
 
+GraphicsController.AutoLowLevel = 3 -- Roblox graphics level (1–10) at or below which Auto means Low
+GraphicsController.SlowFrameTime = 1 / 40 -- average seconds per frame that counts as struggling
+GraphicsController.SampleSeconds = 10 -- how long Auto watches the frame time
+GraphicsController.SampleWarmup = 2 -- seconds of 3D view ignored first (things still loading)
+
+local setting = "Auto"
 local resolved = "High"
 local originalShadows = nil
+local slow = false -- Auto measured this device as too slow for High
+local checked = false -- the frame-time check has finished
+local warmup, sampled, frames = 0, 0, 0
+local lastAverage: number? = nil
+local UIController = nil -- required on first use (it requires this module)
+
+-- The player's Roblox graphics level (1–10), or nil if Roblox picks it (Automatic).
+function GraphicsController.SavedQualityLevel(): number?
+	local ok, level = pcall(function()
+		return UserSettings():GetService("UserGameSettings").SavedQualityLevel
+	end)
+	if not ok or level == nil then
+		return nil
+	end
+	return tonumber(string.match(tostring(level.Name), "^QualityLevel(%d+)$"))
+end
 
 function GraphicsController.Resolve(mode: string): string
 	if mode == "Low" or mode == "High" then
 		return mode
 	end
+	if slow then
+		return "Low"
+	end
+	local level = GraphicsController.SavedQualityLevel()
+	if level then
+		return if level <= GraphicsController.AutoLowLevel then "Low" else "High"
+	end
 	local touchOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.GamepadEnabled
 	return if touchOnly then "Low" else "High"
 end
 
+local function applyParticles(emitter: Instance)
+	if emitter:IsA("ParticleEmitter") then
+		emitter.Enabled = resolved ~= "Low"
+	end
+end
+
 function GraphicsController.Apply(mode: string)
-	resolved = GraphicsController.Resolve(mode)
+	setting = if mode == "Low" or mode == "High" then mode else "Auto"
+	resolved = GraphicsController.Resolve(setting)
 	local low = resolved == "Low"
 	if originalShadows == nil then
 		originalShadows = Lighting.GlobalShadows
@@ -21978,7 +22493,10 @@ function GraphicsController.Apply(mode: string)
 			effect.Enabled = not low
 		end
 	end
-	local UIController = require(script.Parent.UIController)
+	for _, emitter in ipairs(CollectionService:GetTagged("CYL_Particles")) do
+		applyParticles(emitter)
+	end
+	UIController = UIController or require(script.Parent.UIController)
 	UIController.SetDecorations(not low)
 	GraphicsController.Changed:Fire(resolved)
 end
@@ -21987,14 +22505,63 @@ function GraphicsController.IsLow(): boolean
 	return resolved == "Low"
 end
 
+-- One frame of the Auto check (called every Heartbeat until it decides).
+function GraphicsController.SampleFrame(dt: number)
+	if checked or setting ~= "Auto" or resolved ~= "High" then
+		return
+	end
+	UIController = UIController or require(script.Parent.UIController)
+	if not UIController.WorldVisible() or dt <= 0 or dt > 0.5 then
+		return -- menus are cheap to draw; a long hitch is loading or the app in the background
+	end
+	if warmup < GraphicsController.SampleWarmup then
+		warmup += dt
+		return
+	end
+	sampled += dt
+	frames += 1
+	if sampled < GraphicsController.SampleSeconds then
+		return
+	end
+	checked = true
+	lastAverage = sampled / frames
+	if lastAverage > GraphicsController.SlowFrameTime then
+		slow = true
+		GraphicsController.Apply("Auto")
+		local NotificationController = require(script.Parent.NotificationController)
+		NotificationController.Notify({
+			Title = "Graphics set to Low",
+			Text = "The game was running slowly, so Auto graphics switched to Low. You can change it in Settings.",
+			Kind = "Info",
+			Duration = 6,
+		})
+	end
+end
+
+-- What the Auto check found (for Settings and tests): { Checked, Slow, AverageFrameTime }.
+function GraphicsController.AutoCheck()
+	return { Checked = checked, Slow = slow, AverageFrameTime = lastAverage }
+end
+
 function GraphicsController.Init() end
-function GraphicsController.Start() end
+
+function GraphicsController.Start()
+	CollectionService:GetInstanceAddedSignal("CYL_Particles"):Connect(applyParticles)
+	local connection
+	connection = RunService.Heartbeat:Connect(function(dt)
+		if checked then
+			connection:Disconnect()
+			return
+		end
+		GraphicsController.SampleFrame(dt)
+	end)
+end
 
 return GraphicsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="129">
+          <Item class="ModuleScript" referent="130">
             <Properties>
               <string name="Name">HUDController</string>
               <string name="Source"><![CDATA[--[[
@@ -22038,7 +22605,7 @@ HUDController.Opened = Signal.new()
 HUDController.Closed = Signal.new()
 HUDController.Content = nil :: Frame?
 
-local gameFrame: CanvasGroup
+local gameFrame: Frame
 local hud: Frame
 local refs: { [string]: any } = {}
 local actions: { { Id: string, Icon: string, Order: number, OnClick: () -> () } } = {}
@@ -22342,8 +22909,8 @@ function HUDController.Init()
 end
 
 function HUDController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Game" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Game" and DataController.LifeChanged(changed) then
 			update(true)
 		end
 	end)
@@ -22364,7 +22931,7 @@ return HUDController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="130">
+          <Item class="ModuleScript" referent="131">
             <Properties>
               <string name="Name">HelpController</string>
               <string name="Source"><![CDATA[--[[
@@ -22393,7 +22960,7 @@ local UIController = require(script.Parent.UIController)
 local HelpController = {}
 HelpController.Priority = 67
 
-local frame: CanvasGroup
+local frame: Frame
 local openTopic: string? = "HowToPlay"
 
 local function statsText(): string
@@ -22486,7 +23053,7 @@ return HelpController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="131">
+          <Item class="ModuleScript" referent="132">
             <Properties>
               <string name="Name">InventoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -22519,7 +23086,7 @@ local ShopController = require(script.Parent.ShopController)
 local InventoryController = {}
 InventoryController.Priority = 52
 
-local frame: CanvasGroup
+local frame: Frame
 local busy = false
 
 local ERRORS = {
@@ -22632,8 +23199,8 @@ function InventoryController.Init()
 end
 
 function InventoryController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Inventory" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Inventory" and DataController.Touches(changed, "Inventory", "Coins") then
 			render()
 		end
 	end)
@@ -22648,7 +23215,7 @@ return InventoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="132">
+          <Item class="ModuleScript" referent="133">
             <Properties>
               <string name="Name">LeaderboardController</string>
               <string name="Source"><![CDATA[--[[
@@ -22679,7 +23246,7 @@ local LeaderboardController = {}
 LeaderboardController.Priority = 64
 LeaderboardController.CacheSeconds = 60
 
-local frame: CanvasGroup
+local frame: Frame
 local boardId = Leaderboards.List[1].Id
 local scope = "Global"
 local cache = {}
@@ -22816,7 +23383,7 @@ return LeaderboardController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="133">
+          <Item class="ModuleScript" referent="134">
             <Properties>
               <string name="Name">LifeHistoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -22850,7 +23417,7 @@ local RevealController = require(script.Parent.RevealController)
 local LifeHistoryController = {}
 LifeHistoryController.Priority = 48
 
-local frame: CanvasGroup
+local frame: Frame
 
 local function history()
 	local data = DataController.Get()
@@ -23075,8 +23642,8 @@ function LifeHistoryController.Init()
 end
 
 function LifeHistoryController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "LifeHistory" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "LifeHistory" and DataController.Touches(changed, "LifeHistory", "Slots") then
 			render()
 		end
 	end)
@@ -23091,7 +23658,7 @@ return LifeHistoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="134">
+          <Item class="ModuleScript" referent="135">
             <Properties>
               <string name="Name">LifestyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -23216,8 +23783,8 @@ function LifestyleController.Init()
 end
 
 function LifestyleController.Start()
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() and not busy then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and not busy and DataController.LifeChanged(changed) then
 			render()
 		end
 	end)
@@ -23227,7 +23794,7 @@ return LifestyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="135">
+          <Item class="ModuleScript" referent="136">
             <Properties>
               <string name="Name">LoadingController</string>
               <string name="Source"><![CDATA[--[[
@@ -23374,7 +23941,7 @@ return LoadingController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="136">
+          <Item class="ModuleScript" referent="137">
             <Properties>
               <string name="Name">MapController</string>
               <string name="Source"><![CDATA[--[[
@@ -23608,7 +24175,7 @@ return MapController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="137">
+          <Item class="ModuleScript" referent="138">
             <Properties>
               <string name="Name">MenuController</string>
               <string name="Source"><![CDATA[--[[
@@ -24317,9 +24884,9 @@ function MenuController.Start()
 		end
 		-- NameEntry is not re-rendered on resize so typed text isn't lost.
 	end)
-	DataController.Changed:Connect(function()
+	DataController.Changed:Connect(function(_, changed)
 		local screen = UIController.Current()
-		if screen == "SlotSelect" then
+		if screen == "SlotSelect" and DataController.Touches(changed, "Slots", "ActiveSlot", "LifeHistory", "Lifetime") then
 			renderSlots()
 		end
 	end)
@@ -24355,7 +24922,215 @@ return MenuController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="138">
+          <Item class="ModuleScript" referent="139">
+            <Properties>
+              <string name="Name">NPCAnimController</string>
+              <string name="Source"><![CDATA[--[[
+	NPCAnimController  (StarterPlayerScripts.Client.Controllers.NPCAnimController)
+	Animates the people of Lifeville on this device only. NPCService (server)
+	builds them and tags each rig CYL_NPCRig, but doesn't animate anyone.
+	Animations a client starts on these rigs aren't sent to anyone else, so
+	each device animates only the people its own camera is near:
+	  • High graphics: everyone within Range studs plays an idle loop, plus
+	    their dance, or a wave / point every 8–16 s (rig attribute
+	    CYL_Gesture); walkers (CYL_Walker) play a walk cycle while moving.
+	  • Low graphics: only the walkers' walk cycle, within LowRange studs;
+	    everyone else stands still.
+	  • Nobody animates while a menu covers the 3D world.
+	People further away stop animating. Checked every Interval seconds.
+
+	NPCAnimController.Step(dt)     one check (the loop calls it)
+	NPCAnimController.Playing(rig) -> { [animationName]: true }
+	NPCAnimController.Animating()  -> how many people are animating now
+]]
+
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local NPCs = require(ReplicatedStorage:WaitForChild("Shared").Data.NPCs)
+
+local GraphicsController = require(script.Parent.GraphicsController)
+local UIController = require(script.Parent.UIController)
+
+local NPCAnimController = {}
+NPCAnimController.Priority = 59
+NPCAnimController.Range = 80 -- studs from the camera (High graphics)
+NPCAnimController.LowRange = 50 -- walkers only (Low graphics)
+NPCAnimController.Interval = 0.5
+NPCAnimController.GestureGap = { 8, 16 } -- seconds between waves / points
+
+local LOOPED = { Idle = true, Walk = true, Dance = true }
+
+local rigs = {}
+local rng = Random.new()
+
+local function register(model: Instance)
+	if not model:IsA("Model") or rigs[model] then
+		return
+	end
+	rigs[model] = {
+		Model = model,
+		Gesture = model:GetAttribute("CYL_Gesture"),
+		Walker = model:GetAttribute("CYL_Walker") == true,
+		Tracks = {},
+		Broken = {},
+		Near = false,
+		NextGesture = 0,
+		LastPosition = nil,
+	}
+end
+
+local function unregister(model: Instance)
+	local rig = rigs[model]
+	if not rig then
+		return
+	end
+	rigs[model] = nil
+	for _, track in pairs(rig.Tracks) do
+		pcall(function()
+			track:Stop(0)
+			track:Destroy()
+		end)
+	end
+end
+
+local function load(rig, key: string)
+	if rig.Broken[key] then
+		return nil
+	end
+	if not rig.Animator then
+		local humanoid = rig.Model:FindFirstChildOfClass("Humanoid")
+		rig.Animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+		if not rig.Animator then
+			return nil -- not arrived yet; try again next check
+		end
+	end
+	local ok, track = pcall(function()
+		local animation = Instance.new("Animation")
+		animation.Name = key
+		animation.AnimationId = NPCs.Animations[key]
+		return rig.Animator:LoadAnimation(animation)
+	end)
+	if not ok or not track then
+		rig.Broken[key] = true -- e.g. the animation can't load: they stand still
+		return nil
+	end
+	track.Looped = LOOPED[key] == true
+	rig.Tracks[key] = track
+	return track
+end
+
+local function setPlaying(rig, key: string, want: boolean)
+	local track = rig.Tracks[key]
+	if want then
+		track = track or load(rig, key)
+		if track and not track.IsPlaying then
+			track:Play(0.3)
+		end
+	elseif track and track.IsPlaying then
+		track:Stop(0.3)
+	end
+end
+
+local function gap(): number
+	return rng:NextNumber(NPCAnimController.GestureGap[1], NPCAnimController.GestureGap[2])
+end
+
+function NPCAnimController.Step(dt: number?)
+	local camera = workspace.CurrentCamera
+	local eye = if camera then camera.CFrame.Position else nil
+	local visible = UIController.WorldVisible()
+	local low = GraphicsController.IsLow()
+	local range = if low then NPCAnimController.LowRange else NPCAnimController.Range
+	local now = os.clock()
+	for model, rig in pairs(rigs) do
+		rig.Root = rig.Root or model:FindFirstChild("HumanoidRootPart")
+		local root = rig.Root
+		if not root or not model.Parent then
+			continue
+		end
+		local position = root.Position
+		local moving = false
+		if rig.Walker then
+			local last = rig.LastPosition
+			if last and dt and dt > 0 then
+				local dx, dz = position.X - last.X, position.Z - last.Z
+				moving = math.sqrt(dx * dx + dz * dz) / dt > 0.5
+			end
+			rig.LastPosition = position
+		end
+		local near = visible and eye ~= nil and (position - eye).Magnitude <= range
+		if near and not rig.Near then
+			rig.NextGesture = now + gap() -- not the moment they come into view
+		end
+		rig.Near = near
+		local full = near and not low
+		setPlaying(rig, "Idle", full)
+		setPlaying(rig, "Dance", full and rig.Gesture == "Dance")
+		if rig.Walker then
+			setPlaying(rig, "Walk", near and moving)
+		end
+		local gesture = rig.Gesture
+		if gesture == "Wave" or gesture == "Point" then
+			if not full then
+				setPlaying(rig, gesture, false)
+			elseif now >= rig.NextGesture then
+				rig.NextGesture = now + gap()
+				local track = rig.Tracks[gesture] or load(rig, gesture)
+				if track then
+					track:Play(0.2)
+				end
+			end
+		end
+	end
+end
+
+function NPCAnimController.Playing(model: Instance): { [string]: boolean }
+	local out = {}
+	local rig = rigs[model]
+	for key, track in pairs(rig and rig.Tracks or {}) do
+		if track.IsPlaying then
+			out[key] = true
+		end
+	end
+	return out
+end
+
+function NPCAnimController.Animating(): number
+	local count = 0
+	for model in pairs(rigs) do
+		if next(NPCAnimController.Playing(model)) then
+			count += 1
+		end
+	end
+	return count
+end
+
+function NPCAnimController.Init() end
+
+function NPCAnimController.Start()
+	for _, model in ipairs(CollectionService:GetTagged("CYL_NPCRig")) do
+		register(model)
+	end
+	CollectionService:GetInstanceAddedSignal("CYL_NPCRig"):Connect(register)
+	CollectionService:GetInstanceRemovedSignal("CYL_NPCRig"):Connect(unregister)
+	GraphicsController.Changed:Connect(function()
+		NPCAnimController.Step(nil)
+	end)
+	local last = os.clock()
+	while true do
+		task.wait(NPCAnimController.Interval)
+		local now = os.clock()
+		NPCAnimController.Step(now - last)
+		last = now
+	end
+end
+
+return NPCAnimController
+]]></string>
+            </Properties>
+          </Item>
+          <Item class="ModuleScript" referent="140">
             <Properties>
               <string name="Name">NotificationController</string>
               <string name="Source"><![CDATA[--[[
@@ -24536,7 +25311,7 @@ return NotificationController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="139">
+          <Item class="ModuleScript" referent="141">
             <Properties>
               <string name="Name">PartyController</string>
               <string name="Source"><![CDATA[--[[
@@ -25043,7 +25818,7 @@ return PartyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="140">
+          <Item class="ModuleScript" referent="142">
             <Properties>
               <string name="Name">PeopleController</string>
               <string name="Source"><![CDATA[--[[
@@ -25246,8 +26021,8 @@ function PeopleController.Init()
 end
 
 function PeopleController.Start()
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() and not busy then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and not busy and DataController.LifeChanged(changed) then
 			render()
 		end
 	end)
@@ -25257,7 +26032,7 @@ return PeopleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="141">
+          <Item class="ModuleScript" referent="143">
             <Properties>
               <string name="Name">ProfileController</string>
               <string name="Source"><![CDATA[--[[
@@ -25380,7 +26155,7 @@ return ProfileController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="142">
+          <Item class="ModuleScript" referent="144">
             <Properties>
               <string name="Name">RevealController</string>
               <string name="Source"><![CDATA[--[[
@@ -25709,7 +26484,7 @@ local function sceneStep(archetype: string)
 	local scene = personalise(archetype, SCENES[archetype] or SCENES.Content)
 	local step = newStep()
 	local s = size()
-	local frame = Create("CanvasGroup", { Name = "Scene", BackgroundColor3 = Theme.Color.White, Size = UDim2.fromScale(1, 1), Parent = step }, {
+	local frame = Create("Frame", { Name = "Scene", BackgroundColor3 = Theme.Color.White, Size = UDim2.fromScale(1, 1), ClipsDescendants = true, Parent = step }, {
 		Create.Gradient(ColorSequence.new(scene.Sky[1], scene.Sky[2]), 90),
 	})
 	local camera = Anim.Scale(frame)
@@ -26395,7 +27170,7 @@ return RevealController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="143">
+          <Item class="ModuleScript" referent="145">
             <Properties>
               <string name="Name">SettingsController</string>
               <string name="Source"><![CDATA[--[[
@@ -26542,10 +27317,10 @@ function SettingsController.Init() end
 
 function SettingsController.Start()
 	applyAll()
-	DataController.Changed:Connect(function(data)
-		-- Adopt saved values once; afterwards the client copy is the source of
-		-- truth for display (the server already has whatever we sent).
-		if loadedFromServer then
+	-- Adopt saved values once; afterwards the client copy is the source of
+	-- truth for display (the server already has whatever we sent).
+	local function adopt(data)
+		if loadedFromServer or type(data) ~= "table" then
 			return
 		end
 		loadedFromServer = true
@@ -26561,14 +27336,17 @@ function SettingsController.Start()
 		end
 		applyAll()
 		SettingsController.Changed:Fire("*", nil)
-	end)
+	end
+	DataController.Changed:Connect(adopt)
+	-- The first copy may already be here (DataController starts first).
+	adopt(DataController.Get())
 end
 
 return SettingsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="144">
+          <Item class="ModuleScript" referent="146">
             <Properties>
               <string name="Name">SettingsMenu</string>
               <string name="Source"><![CDATA[--[[
@@ -26587,11 +27365,12 @@ local Layout = require(UILib.Layout)
 
 local UIController = require(script.Parent.UIController)
 local SettingsController = require(script.Parent.SettingsController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local SettingsMenu = {}
 SettingsMenu.Priority = 50
 
-local frame: CanvasGroup
+local frame: Frame
 local saveLabel: TextLabel? = nil
 local firstControl: GuiObject? = nil
 
@@ -26635,7 +27414,7 @@ local function render()
 	end })
 
 	section(column, "🖥️  DISPLAY", nextOrder())
-	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto · " .. GraphicsController.Resolve("Auto"), "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.Set("Graphics", v)
 	end })
 	Components.Slider({
@@ -26750,7 +27529,7 @@ return SettingsMenu
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="145">
+          <Item class="ModuleScript" referent="147">
             <Properties>
               <string name="Name">ShopController</string>
               <string name="Source"><![CDATA[--[[
@@ -26791,7 +27570,7 @@ local StyleController = require(script.Parent.StyleController)
 local ShopController = {}
 ShopController.Priority = 51
 
-local frame: CanvasGroup
+local frame: Frame
 local category: string? = nil -- nil = All
 local query = ""
 local storeInfo = nil
@@ -26914,12 +27693,11 @@ function openItem(item)
 	Create.Label({ Text = "✨ Cosmetic only: it never changes your life's choices, stats or money.", TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = scroll })
 	local d = data()
 	local function refresh()
+		-- The grid redraws itself when the purchase reaches this copy of the
+		-- data (DataController.Changed below), so only the item panel is redone.
 		task.wait(0.25)
 		if handle.IsOpen() then
 			openItem(item)
-		end
-		if UIController.Current() == "Shop" then
-			renderGrid()
 		end
 	end
 	local buttonProps = { Size = UDim2.new(1, 0, 0, 54), LayoutOrder = 10, Parent = scroll }
@@ -27019,11 +27797,35 @@ local function openCoins()
 end
 
 -- ===== Grid =====
+-- Every card of the current tab is built once (renderGrid); typing in the
+-- search box only shows and hides them (applySearch), so nothing is rebuilt
+-- per keystroke.
+local cards: { [string]: GuiObject } = {}
+local noMatch: GuiObject? = nil
+
+local function applySearch()
+	local matches = {}
+	for _, item in ipairs(Catalog.Search(query, category)) do
+		matches[item.Id] = true
+	end
+	local shown = 0
+	for id, card in pairs(cards) do
+		card.Visible = matches[id] == true
+		if card.Visible then
+			shown += 1
+		end
+	end
+	if noMatch then
+		noMatch.Visible = shown == 0
+	end
+end
+
 function renderGrid()
 	if not grid then
 		return
 	end
 	Create.Clear(grid)
+	table.clear(cards)
 	local narrow = UIController.IsNarrow()
 	local layout = grid:FindFirstChildOfClass("UIGridLayout")
 	local columns = if narrow then 2 else 5
@@ -27032,7 +27834,7 @@ function renderGrid()
 	if layout then
 		layout.CellSize = UDim2.fromOffset(cellWidth, 176)
 	end
-	local items = Catalog.Search(query, category)
+	local items = Catalog.Search("", category)
 	table.sort(items, function(a, b)
 		local ra, rb = Catalog.Rarities[a.Rarity].Order, Catalog.Rarities[b.Rarity].Order
 		if ra ~= rb then
@@ -27060,10 +27862,10 @@ function renderGrid()
 			end
 			openItem(item)
 		end)
+		cards[item.Id] = card
 	end
-	if #items == 0 then
-		Create.Label({ Text = "Nothing matches that search.", TextColor3 = Theme.Color.TextDim, Size = UDim2.fromOffset(300, 40), LayoutOrder = 1, Parent = grid })
-	end
+	noMatch = Create.Label({ Name = "NoMatch", Text = "Nothing matches that search.", TextColor3 = Theme.Color.TextDim, Size = UDim2.fromOffset(300, 40), LayoutOrder = 0, Visible = false, Parent = grid })
+	applySearch()
 end
 
 local function hasStoreItems(): boolean
@@ -27109,7 +27911,7 @@ local function render()
 	search:GetPropertyChangedSignal("Text"):Connect(function()
 		if search.Text ~= query then
 			query = search.Text
-			renderGrid()
+			applySearch()
 		end
 	end)
 	if hasStore then
@@ -27175,8 +27977,8 @@ function ShopController.Init()
 end
 
 function ShopController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Shop" and grid then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Shop" and grid and DataController.Touches(changed, "Inventory", "Coins", "Passes") then
 			-- Update prices/owned state and the coin balance without losing the search box.
 			renderGrid()
 			local header = frame:FindFirstChild("Header")
@@ -27198,7 +28000,7 @@ return ShopController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="146">
+          <Item class="ModuleScript" referent="148">
             <Properties>
               <string name="Name">ShowcaseController</string>
               <string name="Source"><![CDATA[--[[
@@ -27304,7 +28106,7 @@ return ShowcaseController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="147">
+          <Item class="ModuleScript" referent="149">
             <Properties>
               <string name="Name">StyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -27379,7 +28181,7 @@ return StyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="148">
+          <Item class="ModuleScript" referent="150">
             <Properties>
               <string name="Name">TradeController</string>
               <string name="Source"><![CDATA[--[[
@@ -27646,8 +28448,8 @@ function TradeController.Init() end
 function TradeController.Start()
 	Net.OnEvent("TradeRequest", onRequest)
 	Net.OnEvent("TradeUpdate", onUpdate)
-	DataController.Changed:Connect(function()
-		if handle and handle.IsOpen() then
+	DataController.Changed:Connect(function(_, changed)
+		if handle and handle.IsOpen() and DataController.Touches(changed, "Inventory") then
 			render()
 		end
 	end)
@@ -27657,7 +28459,7 @@ return TradeController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="149">
+          <Item class="ModuleScript" referent="151">
             <Properties>
               <string name="Name">TrafficController</string>
               <string name="Source"><![CDATA[--[[
@@ -27804,7 +28606,7 @@ return TrafficController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="150">
+          <Item class="ModuleScript" referent="152">
             <Properties>
               <string name="Name">TutorialController</string>
               <string name="Source"><![CDATA[--[[
@@ -28054,7 +28856,7 @@ return TutorialController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="151">
+          <Item class="ModuleScript" referent="153">
             <Properties>
               <string name="Name">UIController</string>
               <string name="Source"><![CDATA[--[[
@@ -28119,6 +28921,7 @@ local modalOpen = false
 local navigatingBack = false
 
 -- ===== Scaling =====
+local lastLayoutKey = ""
 local function computeLayout()
 	local absolute = mainGui.AbsoluteSize
 	if absolute.X < 2 or absolute.Y < 2 then
@@ -28152,6 +28955,12 @@ local function computeLayout()
 	end
 	root.Size = UDim2.fromOffset(virtualSize.X, virtualSize.Y)
 	overlay.Size = UDim2.fromOffset(virtualSize.X, virtualSize.Y)
+	-- Screens rebuild on LayoutChanged, so only fire it when something moved.
+	local key = ("%.4f|%d|%d"):format(scale, virtualSize.X, virtualSize.Y)
+	if key == lastLayoutKey then
+		return
+	end
+	lastLayoutKey = key
 	UIController.LayoutChanged:Fire(virtualSize, narrow)
 end
 
@@ -28476,12 +29285,13 @@ end
 -- ===== Screens =====
 function UIController.NewScreen(name: string, options: { [string]: any }?)
 	options = options or {}
-	local frame = Create("CanvasGroup", {
+	-- A plain Frame: it only goes into a CanvasGroup while it fades (Anim.FadeFrame).
+	local frame = Create("Frame", {
 		Name = name,
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
-		GroupTransparency = 1,
+		ClipsDescendants = true,
 		Parent = root,
 	})
 	screens[name] = {
@@ -28521,7 +29331,7 @@ function UIController.Show(name: string, ...)
 	end
 	local previous = current and screens[current]
 	if previous then
-		Anim.Fade(previous.Frame, false, 0.18)
+		Anim.FadeFrame(previous.Frame, false, 0.18)
 		if previous.OnClose then
 			task.spawn(previous.OnClose)
 		end
@@ -28534,7 +29344,7 @@ function UIController.Show(name: string, ...)
 	end
 	current = name
 	backdrop.Visible = screen.Backdrop
-	Anim.Fade(screen.Frame, true, 0.28)
+	Anim.FadeFrame(screen.Frame, true, 0.28)
 	if screen.OnOpen then
 		task.spawn(screen.OnOpen, ...)
 	end
@@ -28579,6 +29389,9 @@ function UIController.Back()
 end
 
 -- ===== Modals =====
+-- Dialogs are plain Frames over a dimmed screen: the dim fades in and the
+-- panel pops; closing fades the whole dialog out (Anim.FadeFrame).
+local DIM = 0.35 -- background transparency of the dim behind a dialog
 function UIController.Confirm(options: { [string]: any }): boolean
 	if modalOpen then
 		return false
@@ -28586,10 +29399,10 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	modalOpen = true
 	local result = nil
 
-	local dim = Create("CanvasGroup", {
+	local dim = Create("Frame", {
 		Name = "ConfirmModal",
 		BackgroundColor3 = Theme.Color.Black,
-		BackgroundTransparency = 0.35,
+		BackgroundTransparency = 1, -- fades in to DIM below
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 50,
 		Parent = overlay,
@@ -28653,7 +29466,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 			result = true
 		end,
 	})
-	Anim.Fade(dim, true, 0.2)
+	Anim.Tween(dim, { BackgroundTransparency = DIM }, 0.2)
 	Anim.Pop(panel, 0.9)
 	local releaseFocus = UIController.PushFocusRegion(dim, function()
 		return cancel
@@ -28667,7 +29480,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	end
 	UIController._modalCancel = nil
 	modalOpen = false
-	Anim.Fade(dim, false, 0.15)
+	Anim.FadeFrame(dim, false, 0.15)
 	task.delay(0.3, function()
 		dim:Destroy()
 	end)
@@ -28715,7 +29528,7 @@ function UIController.ClosePanel()
 		currentPanel = nil
 		ContextActionService:UnbindAction("CYL_ClosePanel")
 		handle.ReleaseFocus() -- back to what opened it
-		Anim.Fade(handle.Root, false, 0.15)
+		Anim.FadeFrame(handle.Root, false, 0.15)
 		task.delay(0.25, function()
 			handle.Root:Destroy()
 		end)
@@ -28753,7 +29566,7 @@ end
 
 function UIController.OpenPanel(options: { [string]: any })
 	UIController.ClosePanel()
-	local modalRoot = Create("CanvasGroup", { Name = options.Name or "PanelModal", BackgroundColor3 = Theme.Color.Black, BackgroundTransparency = 0.35, Size = UDim2.fromScale(1, 1), ZIndex = 30, Parent = overlay })
+	local modalRoot = Create("Frame", { Name = options.Name or "PanelModal", BackgroundColor3 = Theme.Color.Black, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 30, Parent = overlay })
 	local closer = Create("TextButton", { Name = "Closer", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Selectable = false, Parent = modalRoot })
 	closer.Activated:Connect(UIController.ClosePanel)
 	local width = math.min(options.Width or 820, virtualSize.X - 24)
@@ -28788,7 +29601,7 @@ function UIController.OpenPanel(options: { [string]: any })
 		Create.Clear(scroll)
 	end
 	currentPanel = handle
-	Anim.Fade(modalRoot, true, 0.2)
+	Anim.Tween(modalRoot, { BackgroundTransparency = DIM }, 0.2)
 	Anim.Pop(panel, 0.94)
 	handle.ReleaseFocus = UIController.PushFocusRegion(modalRoot, function()
 		return close
@@ -28863,6 +29676,15 @@ function UIController.SetWorldView(on: boolean)
 	if mainGui then
 		mainGui.Enabled = not on
 	end
+end
+
+-- True while the 3D world is on screen: exploring (a screen without the
+-- menu backdrop) or the Life Reveal's flyover. False while a menu covers it.
+function UIController.WorldVisible(): boolean
+	if backdropGui and not backdropGui.Enabled then
+		return true
+	end
+	return backdrop ~= nil and not backdrop.Visible
 end
 
 function UIController.SetDecorations(enabled: boolean)
@@ -28970,7 +29792,7 @@ return UIController
             </Properties>
           </Item>
         </Item>
-        <Item class="LocalScript" referent="152">
+        <Item class="LocalScript" referent="154">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[--[[
@@ -29027,11 +29849,11 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="153">
+        <Item class="Folder" referent="155">
           <Properties>
             <string name="Name">UILib</string>
           </Properties>
-          <Item class="ModuleScript" referent="154">
+          <Item class="ModuleScript" referent="156">
             <Properties>
               <string name="Name">Anim</string>
               <string name="Source"><![CDATA[--[[
@@ -29108,6 +29930,90 @@ function Anim.Fade(group: CanvasGroup, visible: boolean, time: number?)
 		group.Visible = false
 	end
 	return tween
+end
+
+--[[
+	Fades a plain Frame (and everything in it) in or out and toggles Visible.
+	Only while the fade runs is the frame held inside a CanvasGroup (with the
+	same name, attribute CYL_Fade); afterwards it goes back to its parent and
+	the CanvasGroup is destroyed. A CanvasGroup draws its contents into a
+	texture of its own, redrawn whenever anything inside changes, so keeping
+	full-screen ones around (a screen with a typewriter, say) costs phones a
+	lot. Safe to call repeatedly; a newer call takes over.
+]]
+local held = setmetatable({}, { __mode = "k" }) -- frame -> { Group, Size, Position, AnchorPoint }
+
+local function release(frame: GuiObject)
+	local holding = held[frame]
+	if not holding then
+		return
+	end
+	held[frame] = nil
+	if frame.Parent == holding.Group then
+		frame.Parent = holding.Group.Parent
+		frame.Size, frame.Position, frame.AnchorPoint = holding.Size, holding.Position, holding.AnchorPoint
+	end
+	holding.Group:Destroy()
+end
+
+local function hold(frame: GuiObject, from: number): CanvasGroup
+	local existing = held[frame]
+	if existing then
+		return existing.Group
+	end
+	local group = Instance.new("CanvasGroup")
+	group.Name = frame.Name
+	group:SetAttribute("CYL_Fade", true)
+	group.BackgroundTransparency = 1
+	group.BorderSizePixel = 0
+	group.Size, group.Position, group.AnchorPoint = frame.Size, frame.Position, frame.AnchorPoint
+	group.ZIndex, group.LayoutOrder = frame.ZIndex, frame.LayoutOrder
+	group.GroupTransparency = from
+	group.Parent = frame.Parent
+	held[frame] = { Group = group, Size = frame.Size, Position = frame.Position, AnchorPoint = frame.AnchorPoint }
+	frame.Size, frame.Position, frame.AnchorPoint = UDim2.fromScale(1, 1), UDim2.new(), Vector2.zero
+	frame.Parent = group
+	return group
+end
+
+function Anim.FadeFrame(frame: GuiObject, visible: boolean, time: number?)
+	local token = (fadeTokens[frame] or 0) + 1
+	fadeTokens[frame] = token
+	if Anim.Reduced or frame.Parent == nil then
+		release(frame)
+		frame.Visible = visible
+		return nil
+	end
+	if not visible and not frame.Visible and not held[frame] then
+		return nil -- already hidden
+	end
+	if visible and not frame.Visible then
+		frame.Visible = true
+		release(frame)
+		hold(frame, 1)
+	end
+	local group = hold(frame, 0)
+	local tween = Anim.Tween(group, { GroupTransparency = if visible then 0 else 1 }, time or (if visible then 0.25 else 0.2))
+	local function finish()
+		if fadeTokens[frame] == token then
+			if not visible then
+				frame.Visible = false
+			end
+			release(frame)
+		end
+	end
+	if tween then
+		tween.Completed:Connect(finish)
+	else
+		finish()
+	end
+	return tween
+end
+
+-- The frame itself if it isn't fading, or the CanvasGroup holding it while it fades.
+function Anim.Holder(frame: GuiObject): GuiObject
+	local holding = held[frame]
+	return if holding then holding.Group else frame
 end
 
 -- Small wobble (rotation, so it also works inside layouts), e.g. for a locked choice.
@@ -29195,7 +30101,7 @@ return Anim
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="155">
+          <Item class="ModuleScript" referent="157">
             <Properties>
               <string name="Name">Avatar</string>
               <string name="Source"><![CDATA[--[[
@@ -29265,7 +30171,7 @@ return Avatar
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="156">
+          <Item class="ModuleScript" referent="158">
             <Properties>
               <string name="Name">Components</string>
               <string name="Source"><![CDATA[--[[
@@ -29867,7 +30773,7 @@ return Components
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="157">
+          <Item class="ModuleScript" referent="159">
             <Properties>
               <string name="Name">Create</string>
               <string name="Source"><![CDATA[--[[
@@ -29983,7 +30889,7 @@ return Create
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="158">
+          <Item class="ModuleScript" referent="160">
             <Properties>
               <string name="Name">Layout</string>
               <string name="Source"><![CDATA[--[[
@@ -30088,7 +30994,7 @@ return Layout
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="159">
+          <Item class="ModuleScript" referent="161">
             <Properties>
               <string name="Name">Theme</string>
               <string name="Source"><![CDATA[--[[
@@ -30189,13 +31095,13 @@ return Theme
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="160">
+  <Item class="Workspace" referent="162">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
       <bool name="StreamingEnabled">false</bool>
     </Properties>
-    <Item class="Part" referent="161">
+    <Item class="Part" referent="163">
       <Properties>
         <string name="Name">SeaFloor</string>
         <bool name="Anchored">true</bool>
@@ -30225,7 +31131,7 @@ return Theme
         <token name="TopSurface">0</token>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="162">
+    <Item class="SpawnLocation" referent="164">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

@@ -4,6 +4,7 @@
 	builder): each panel slides open when any character comes within
 	OpenDistance studs and closes again after they leave. Panels never
 	collide, so nobody can get stuck; the animation runs on each client.
+	On Low graphics the panels are solid instead of see-through glass.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -13,19 +14,33 @@ local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Anim = require(UILib.Anim)
 
 local ExploreController = require(script.Parent.ExploreController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local DoorsController = {}
 DoorsController.Priority = 58
 DoorsController.OpenDistance = 11
 
-local doors: { [BasePart]: { Closed: CFrame, Open: CFrame, IsOpen: boolean } } = {}
+type Door = { Closed: CFrame, Open: CFrame, IsOpen: boolean, Material: Enum.Material, Transparency: number }
+local doors: { [BasePart]: Door } = {}
+
+local function applyLook(panel: BasePart, door: Door)
+	if GraphicsController.IsLow() then
+		panel.Material = Enum.Material.SmoothPlastic
+		panel.Transparency = 0
+	else
+		panel.Material = door.Material
+		panel.Transparency = door.Transparency
+	end
+end
 
 local function track(panel: BasePart)
 	if doors[panel] then
 		return
 	end
 	local slide = panel:GetAttribute("SlideX") or 2
-	doors[panel] = { Closed = panel.CFrame, Open = panel.CFrame * CFrame.new(slide, 0, 0), IsOpen = false }
+	local door = { Closed = panel.CFrame, Open = panel.CFrame * CFrame.new(slide, 0, 0), IsOpen = false, Material = panel.Material, Transparency = panel.Transparency }
+	doors[panel] = door
+	applyLook(panel, door)
 	panel.Destroying:Connect(function()
 		doors[panel] = nil
 	end)
@@ -67,6 +82,11 @@ function DoorsController.Start()
 		track(panel)
 	end
 	CollectionService:GetInstanceAddedSignal("CYL_Door"):Connect(track)
+	GraphicsController.Changed:Connect(function()
+		for panel, door in pairs(doors) do
+			applyLook(panel, door)
+		end
+	end)
 	while true do
 		task.wait(0.2)
 		if ExploreController.IsExploring() then

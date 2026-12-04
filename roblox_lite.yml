@@ -17,6 +17,7 @@ globals:
   task.cancel: { args: [ { type: any } ] }
   warn: { args: [ { type: "...", required: false } ] }
   tick: { args: [] }
+  UserSettings: { args: [] }
   UDim2.new: { args: [ {required: false, type: number}, {required: false, type: number}, {required: false, type: number}, {required: false, type: number} ] }
   UDim2.fromScale: { args: [ {type: number}, {type: number} ] }
   UDim2.fromOffset: { args: [ {type: number}, {type: number} ] }

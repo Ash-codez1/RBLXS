@@ -3,6 +3,7 @@
 	Executes the real src/ modules against the fake Roblox environment in harness.luau.
 ]]
 
+local serde = require("@lune/serde")
 local task = require("@lune/task")
 local H = require("./harness")
 local test, eq, ok, near, section = H.test, H.eq, H.ok, H.near, H.section
@@ -468,41 +469,56 @@ test("GetData remote returns a sanitized snapshot", function()
 	eq(DataService.Get(alice).Slots.Slot1.Seed, 4242, "server keeps seed")
 end)
 
-test("Data changes replicate to the owning client only (throttled)", function()
-	local remote = server.remote("DataSnapshot")
-	table.clear(remote.Fired)
+test("Data changes replicate to the owning client only (throttled), as patches", function()
+	-- The first push (or a GetData answer) is the whole profile; after that only changes.
+	local snapshots, patches = server.remote("DataSnapshot"), server.remote("DataPatch")
+	server.remote("GetData").OnServerInvoke(alice)
+	table.clear(snapshots.Fired)
+	table.clear(patches.Fired)
 	for _ = 1, 5 do
 		DataService.Update(alice, function(data)
 			data.Coins += 1
 		end)
 	end
 	task.wait(0.25)
-	eq(#remote.Fired, 1, "5 updates coalesced into 1 push")
-	eq(remote.Fired[1].Player, alice)
-	eq(remote.Fired[1].Args[1].Coins, 105)
+	eq(#snapshots.Fired, 0, "no full copies")
+	eq(#patches.Fired, 1, "5 updates coalesced into 1 push")
+	eq(patches.Fired[1].Player, alice)
+	local patch = patches.Fired[1].Args[1]
+	eq(#patch.Ops, 1, "only the coins changed")
+	eq(table.concat(patch.Ops[1].P, "."), "Coins")
+	eq(patch.Ops[1].V, 105)
 end)
 
-test("Life History is only re-sent when it changes", function()
-	local remote = server.remote("DataSnapshot")
-	table.clear(remote.Fired)
+test("Patches carry only what changed, in order", function()
+	local patches = server.remote("DataPatch")
+	local _, _, seq = server.remote("GetData").OnServerInvoke(alice)
+	ok(type(seq) == "number", "a full copy says which patch comes next")
+	table.clear(patches.Fired)
 	DataService.Update(alice, function()
-		-- no change needed: any update triggers a push
+		-- no change: nothing to send
 	end)
 	task.wait(0.25)
-	local push = remote.Fired[#remote.Fired].Args[1]
-	eq(push.LifeHistory, nil, "unchanged history left out")
-	eq(push.HistoryUnchanged, true)
+	eq(#patches.Fired, 0, "an update that changes nothing sends nothing")
 	DataService.Update(alice, function(data)
 		table.insert(data.LifeHistory, { Id = 1, Name = "Test" })
 	end)
 	task.wait(0.25)
-	push = remote.Fired[#remote.Fired].Args[1]
-	eq(#push.LifeHistory, 1, "changed history included")
-	eq(push.HistoryUnchanged, nil)
+	local patch = patches.Fired[#patches.Fired].Args[1]
+	eq(patch.Seq, seq + 1, "numbered after the full copy")
+	eq(#patch.Ops, 1)
+	eq(table.concat(patch.Ops[1].P, "."), "LifeHistory.1", "just the new entry")
+	eq(patch.Ops[1].V.Name, "Test")
 	DataService.Update(alice, function(data)
 		table.clear(data.LifeHistory)
+		data.Slots.Slot1.Seed = 999
+		data.ProcessedReceipts = { "secret" }
 	end)
 	task.wait(0.25)
+	patch = patches.Fired[#patches.Fired].Args[1]
+	eq(patch.Seq, seq + 2)
+	local json = serde.encode("json", patch)
+	ok(not json:find("Seed", 1, true) and not json:find("secret", 1, true), "server-only fields never sent: " .. json)
 end)
 
 test("StatService.Apply changes the active life and fires StatsChanged", function()
@@ -622,7 +638,7 @@ test("Falls back to MockDataStore when DataStores are unavailable (Studio)", fun
 	studio.close()
 end)
 
-for _, name in ipairs({ "life_spec", "multiplayer_spec", "shop_spec", "world_spec", "extras_spec", "save_spec", "security_spec", "client_spec", "mobile_spec", "fixes_spec", "audio_spec" }) do
+for _, name in ipairs({ "life_spec", "multiplayer_spec", "shop_spec", "world_spec", "extras_spec", "save_spec", "security_spec", "client_spec", "mobile_spec", "fixes_spec", "audio_spec", "perf_spec", "graphics_spec" }) do
 	H.runSpec(name, require("./" .. name))
 end
 

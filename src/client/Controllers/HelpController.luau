@@ -24,7 +24,7 @@ local UIController = require(script.Parent.UIController)
 local HelpController = {}
 HelpController.Priority = 67
 
-local frame: CanvasGroup
+local frame: Frame
 local openTopic: string? = "HowToPlay"
 
 local function statsText(): string

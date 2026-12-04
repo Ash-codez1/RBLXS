@@ -14,11 +14,12 @@ local Layout = require(UILib.Layout)
 
 local UIController = require(script.Parent.UIController)
 local SettingsController = require(script.Parent.SettingsController)
+local GraphicsController = require(script.Parent.GraphicsController)
 
 local SettingsMenu = {}
 SettingsMenu.Priority = 50
 
-local frame: CanvasGroup
+local frame: Frame
 local saveLabel: TextLabel? = nil
 local firstControl: GuiObject? = nil
 
@@ -62,7 +63,7 @@ local function render()
 	end })
 
 	section(column, "🖥️  DISPLAY", nextOrder())
-	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto · " .. GraphicsController.Resolve("Auto"), "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.Set("Graphics", v)
 	end })
 	Components.Slider({

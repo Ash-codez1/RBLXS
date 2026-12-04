@@ -142,10 +142,10 @@ function SettingsController.Init() end
 
 function SettingsController.Start()
 	applyAll()
-	DataController.Changed:Connect(function(data)
-		-- Adopt saved values once; afterwards the client copy is the source of
-		-- truth for display (the server already has whatever we sent).
-		if loadedFromServer then
+	-- Adopt saved values once; afterwards the client copy is the source of
+	-- truth for display (the server already has whatever we sent).
+	local function adopt(data)
+		if loadedFromServer or type(data) ~= "table" then
 			return
 		end
 		loadedFromServer = true
@@ -161,7 +161,10 @@ function SettingsController.Start()
 		end
 		applyAll()
 		SettingsController.Changed:Fire("*", nil)
-	end)
+	end
+	DataController.Changed:Connect(adopt)
+	-- The first copy may already be here (DataController starts first).
+	adopt(DataController.Get())
 end
 
 return SettingsController

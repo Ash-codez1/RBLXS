@@ -49,6 +49,48 @@ local topCache = {}
 local nameCache: { [number]: string } = {}
 local friendCache: { [Player]: { Time: number, Ids: { number } } } = {}
 local valueCache = {}
+local nameCount, valueCount = 0, 0
+
+-- Names and friends' scores are kept in memory to save Roblox requests, but
+-- never more than CacheLimit of each: a long-running server forgets the
+-- oldest-looking ones (expired scores first) instead of growing forever.
+LeaderboardService.CacheLimit = 2000
+
+local function rememberName(id: number, name: string)
+	if nameCache[id] == nil then
+		if nameCount >= LeaderboardService.CacheLimit then
+			table.clear(nameCache)
+			nameCount = 0
+		end
+		nameCount += 1
+	end
+	nameCache[id] = name
+end
+
+local function rememberValue(key: string, entry)
+	if valueCache[key] == nil then
+		if valueCount >= LeaderboardService.CacheLimit then
+			local now = os.clock()
+			for k, v in pairs(valueCache) do
+				if now - v.Time >= LeaderboardService.FriendCacheSeconds then
+					valueCache[k] = nil
+					valueCount -= 1
+				end
+			end
+			if valueCount >= LeaderboardService.CacheLimit then
+				table.clear(valueCache)
+				valueCount = 0
+			end
+		end
+		valueCount += 1
+	end
+	valueCache[key] = entry
+end
+
+-- How many names and friends' scores are cached (for tests).
+function LeaderboardService.CacheSizes(): (number, number)
+	return nameCount, valueCount
+end
 
 local function usingMock(): boolean
 	return DataService.UsingMockStore == true
@@ -129,7 +171,7 @@ local function resolveNames(ids: { number })
 	for _, id in ipairs(ids) do
 		local player = playerById(id)
 		if player then
-			nameCache[id] = player.DisplayName or player.Name
+			rememberName(id, player.DisplayName or player.Name)
 		elseif not nameCache[id] then
 			table.insert(missing, id)
 		end
@@ -140,7 +182,7 @@ local function resolveNames(ids: { number })
 		end)
 		if ok and type(infos) == "table" then
 			for _, info in ipairs(infos) do
-				nameCache[info.Id] = info.DisplayName or info.Username
+				rememberName(info.Id, info.DisplayName or info.Username)
 			end
 		end
 	end
@@ -193,7 +235,7 @@ local function friendIds(player: Player): { number }
 		if okPage and type(page) == "table" then
 			for _, friend in ipairs(page) do
 				table.insert(ids, friend.Id)
-				nameCache[friend.Id] = friend.DisplayName or friend.Username
+				rememberName(friend.Id, friend.DisplayName or friend.Username)
 			end
 		end
 	end
@@ -225,7 +267,7 @@ function LeaderboardService.Friends(player: Player, boardId: string)
 				lookups += 1
 				local ok, value = pcall(s.GetAsync, s, tostring(id))
 				cached = { Time = os.clock(), Value = if ok then value else nil }
-				valueCache[key] = cached
+				rememberValue(key, cached)
 			end
 			if cached and type(cached.Value) == "number" then
 				table.insert(entries, { UserId = id, Name = nameCache[id] or ("Player " .. id), Value = cached.Value })

@@ -78,9 +78,10 @@ local function invoke(name: string, ...)
 end
 
 -- ===== View helpers =====
--- Views are plain Frames (not CanvasGroups): the Game screen is already a
--- CanvasGroup, and nesting them costs texture memory on mobile. Entry motion
--- comes from Anim.Pop on each view's main elements instead.
+-- Views are plain Frames (not CanvasGroups): a CanvasGroup redraws all of
+-- its contents whenever anything inside changes, and the typewriter changes
+-- the text every frame. Entry motion comes from Anim.Pop on each view's
+-- main elements instead.
 local function newView(): Frame
 	if view then
 		view:Destroy()

@@ -39,7 +39,7 @@ HUDController.Opened = Signal.new()
 HUDController.Closed = Signal.new()
 HUDController.Content = nil :: Frame?
 
-local gameFrame: CanvasGroup
+local gameFrame: Frame
 local hud: Frame
 local refs: { [string]: any } = {}
 local actions: { { Id: string, Icon: string, Order: number, OnClick: () -> () } } = {}
@@ -343,8 +343,8 @@ function HUDController.Init()
 end
 
 function HUDController.Start()
-	DataController.Changed:Connect(function()
-		if UIController.Current() == "Game" then
+	DataController.Changed:Connect(function(_, changed)
+		if UIController.Current() == "Game" and DataController.LifeChanged(changed) then
 			update(true)
 		end
 	end)

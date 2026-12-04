@@ -704,9 +704,9 @@ function MenuController.Start()
 		end
 		-- NameEntry is not re-rendered on resize so typed text isn't lost.
 	end)
-	DataController.Changed:Connect(function()
+	DataController.Changed:Connect(function(_, changed)
 		local screen = UIController.Current()
-		if screen == "SlotSelect" then
+		if screen == "SlotSelect" and DataController.Touches(changed, "Slots", "ActiveSlot", "LifeHistory", "Lifetime") then
 			renderSlots()
 		end
 	end)

@@ -324,7 +324,7 @@ local function sceneStep(archetype: string)
 	local scene = personalise(archetype, SCENES[archetype] or SCENES.Content)
 	local step = newStep()
 	local s = size()
-	local frame = Create("CanvasGroup", { Name = "Scene", BackgroundColor3 = Theme.Color.White, Size = UDim2.fromScale(1, 1), Parent = step }, {
+	local frame = Create("Frame", { Name = "Scene", BackgroundColor3 = Theme.Color.White, Size = UDim2.fromScale(1, 1), ClipsDescendants = true, Parent = step }, {
 		Create.Gradient(ColorSequence.new(scene.Sky[1], scene.Sky[2]), 90),
 	})
 	local camera = Anim.Scale(frame)

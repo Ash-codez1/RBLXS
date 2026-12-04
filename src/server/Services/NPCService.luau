@@ -5,12 +5,15 @@
 	  • R15 characters built with Players:CreateHumanoidModelFromDescription
 	    (skin, shirt and trouser colours), with simple hair and hats, a name tag
 	    and a "Talk" ProximityPrompt (attribute CYL_NPC = id);
-	  • idle animation plus a wave / point / dance now and then;
 	  • six townsfolk walk loops round town (World.WalkLoops).
-	Animations are Roblox's default R15 animations; if one can't load the
-	character simply stands still.
+	The server doesn't animate anyone. Each rig is tagged CYL_NPCRig, with
+	attribute CYL_Gesture ("Wave" / "Point" / "Dance", or none) and
+	CYL_Walker on walkers; each player's device plays the idle, gesture and
+	walk animations for people near its camera (NPCAnimController), which
+	is much cheaper than every device animating all 34 people all the time.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -23,13 +26,7 @@ local WorldService = require(script.Parent.WorldService)
 local NPCService = {}
 NPCService.Priority = 18
 
-NPCService.Animations = {
-	Idle = "rbxassetid://507766666",
-	Walk = "rbxassetid://507777826",
-	Wave = "rbxassetid://507770239",
-	Point = "rbxassetid://507770453",
-	Dance = "rbxassetid://507771019",
-}
+NPCService.Animations = NPCs.Animations -- played by each client (NPCAnimController)
 
 local rigs: { [string]: Model } = {}
 local folder: Folder? = nil
@@ -235,48 +232,15 @@ local function talkPrompt(rig: Model, npc)
 	prompt.Parent = root
 end
 
-local function load(rig: Model, key: string)
-	local humanoid = rig:FindFirstChildOfClass("Humanoid")
-	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-	if not animator then
-		return nil
+-- What each client needs to animate this person (see NPCAnimController).
+local function markForAnimation(rig: Model, npc, walker: boolean)
+	if npc.Anim == "Wave" or npc.Anim == "Point" or npc.Anim == "Dance" then
+		rig:SetAttribute("CYL_Gesture", npc.Anim)
 	end
-	local ok, track = pcall(function()
-		local animation = Instance.new("Animation")
-		animation.Name = key
-		animation.AnimationId = NPCService.Animations[key]
-		return animator:LoadAnimation(animation)
-	end)
-	return if ok then track else nil
-end
-
-local function animate(rig: Model, npc)
-	local idle = load(rig, "Idle")
-	if idle then
-		idle.Looped = true
-		idle:Play()
+	if walker then
+		rig:SetAttribute("CYL_Walker", true)
 	end
-	local gestureKey = npc.Anim
-	if gestureKey == "Dance" then
-		local dance = load(rig, "Dance")
-		if dance then
-			dance.Looped = true
-			dance:Play()
-		end
-	elseif gestureKey == "Wave" or gestureKey == "Point" then
-		local gesture = load(rig, gestureKey)
-		if gesture then
-			task.spawn(function()
-				local rng = Random.new(#npc.Id * 97)
-				while rig.Parent do
-					task.wait(rng:NextNumber(8, 16))
-					if rig.Parent then
-						gesture:Play()
-					end
-				end
-			end)
-		end
-	end
+	CollectionService:AddTag(rig, "CYL_NPCRig")
 end
 
 local function standingCFrame(rig: Model, anchor: BasePart): CFrame
@@ -303,6 +267,7 @@ local function spawnAt(npc, place, anchored: boolean): Model
 	decorate(rig, npc.Looks or {})
 	nameTag(rig, npc)
 	talkPrompt(rig, npc)
+	markForAnimation(rig, npc, not anchored)
 	rig.Parent = folder
 	if root and not anchored then
 		pcall(function()
@@ -310,7 +275,6 @@ local function spawnAt(npc, place, anchored: boolean): Model
 		end)
 	end
 	rigs[npc.Id] = rig
-	animate(rig, npc)
 	return rig
 end
 
@@ -360,19 +324,6 @@ local function walk(rig: Model, loop)
 		return
 	end
 	humanoid.WalkSpeed = loop.Speed or 7
-	local walkTrack = load(rig, "Walk")
-	if walkTrack then
-		walkTrack.Looped = true
-	end
-	humanoid.Running:Connect(function(speed)
-		if walkTrack then
-			if speed > 0.5 and not walkTrack.IsPlaying then
-				walkTrack:Play()
-			elseif speed <= 0.5 and walkTrack.IsPlaying then
-				walkTrack:Stop()
-			end
-		end
-	end)
 	local district = World.ById[loop.District]
 	local points = {}
 	for _, p in ipairs(loop.Points) do
