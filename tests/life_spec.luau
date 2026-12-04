@@ -754,6 +754,182 @@ return function(H)
 	end)
 	h.close()
 
+	section("The criminal path: crime careers, arrests and second chances")
+	local Endings = h.require("ReplicatedStorage.Shared.Util.Endings")
+	local World = h.require("ReplicatedStorage.Shared.Data.World")
+	local function crook(name: string, seed: number, age: number, stage: number)
+		local life = DT.NewLife(name, seed)
+		life.Age, life.Stage = age, stage
+		life.Stats.Intelligence = 50
+		Consequences.Apply(life, { Career = "Criminal" }, rng)
+		return life
+	end
+
+	test("A crime career pays, but every year it can end in an arrest", function()
+		eq(CR.ArrestChance("Doctor", 3, 50), 0, "honest careers carry no arrest risk")
+		eq(CR.ArrestChance("Criminal", 1, 50), 0.05)
+		ok(CR.ArrestChance("Criminal", 5, 50) > CR.ArrestChance("Criminal", 1, 50), "bigger jobs, bigger risk")
+		ok(CR.ArrestChance("Criminal", 1, 95) < CR.ArrestChance("Criminal", 1, 50), "a sharp mind helps a little")
+		ok(CR.SalaryAt("Criminal", 1) > 0, "it pays")
+		ok(CR.Info.Criminal.NoWorkplace and World.WorkplaceOf.Criminal == nil, "no Lifeville shifts for crooks")
+		eq(World.WorkplaceOf.SecurityExpert, "Police", "the reformed work with the police")
+		-- Over many single years, arrests happen about as often as the chance says.
+		local arrests, trials = 0, 3000
+		local yearRng = H.Random.new(77)
+		for i = 1, trials do
+			local life = crook("Crook", i, 25, 3)
+			Yearly.Advance(life, 25, 1, yearRng, Consequences.NewSummary(yearRng))
+			if life.Flags.Jailed then
+				arrests += 1
+				eq(life.Career.Id, "None", "an arrest ends the career")
+			end
+		end
+		local rate = arrests / trials
+		ok(math.abs(rate - 0.05) < 0.015, ("arrest rate %.3f ≈ 0.05"):format(rate))
+		-- Honest lives are never arrested.
+		local honest = DT.NewLife("Honest", 9)
+		honest.Age = 25
+		Consequences.Apply(honest, { Career = "Teacher" }, rng)
+		Yearly.Advance(honest, 25, 40, H.Random.new(3), Consequences.NewSummary(rng))
+		eq(honest.Flags.Jailed, nil)
+	end)
+
+	test("Getting caught means prison, losing most of the money, and a record", function()
+		local life = crook("Caught", 21, 26, 3)
+		life.Money = 100000
+		local reputation = life.Stats.Reputation
+		local summary = Consequences.Apply(life, SC.ById.W_Heist.ChoiceById.Rush.Effects, rng, false, 2) -- the arrest
+		eq(life.Career.Id, "None")
+		eq(life.Flags.Record, true)
+		eq(life.Flags.Jailed, true)
+		eq(life.Flags.JailedTwice, nil)
+		eq(life.Flags.Criminal, nil)
+		eq(life.Money, 40000, "60% confiscated")
+		ok(life.Stats.Reputation < reputation, "reputation hit")
+		local said = table.concat(summary.LifeChanges, " | ")
+		ok(said:find("Arrested", 1, true) and said:find("prison", 1, true), said)
+		eq(Endings.Determine(life).Id, "Jailbird")
+		-- Back to crime, caught again.
+		Consequences.Apply(life, SC.ById.W_OldCrew.ChoiceById.Rejoin.Effects, rng)
+		eq(life.Career.Id, "Criminal")
+		Consequences.Apply(life, { Arrest = true }, rng)
+		eq(life.Flags.JailedTwice, true)
+		eq(Endings.Determine(life).Id, "Jailbird")
+	end)
+
+	test("Ways out: going straight, a second chance, and the three endings", function()
+		-- Never caught, top of the crime world.
+		local boss = crook("Boss", 31, 60, 5)
+		boss.Stats.Career = 90
+		Consequences.Apply(boss, { Promote = 3 }, rng)
+		eq(boss.Career.Level, 4)
+		eq(Endings.Determine(boss).Id, "Mastermind")
+		-- Quit crime, then use those skills for good.
+		local rogue = crook("Rogue", 32, 30, 4)
+		Consequences.Apply(rogue, SC.ById.W_GoStraight.ChoiceById.Quit.Effects, rng)
+		eq(rogue.Career.Id, "None")
+		eq(rogue.Flags.Reformed, true)
+		eq(rogue.Flags.Criminal, nil)
+		ok(Conditions.Check(rogue, SC.ById.W_SecondChance.Requires), "a second chance is offered")
+		Consequences.Apply(rogue, SC.ById.W_SecondChance.ChoiceById.Accept.Effects, rng)
+		eq(rogue.Career.Id, "SecurityExpert")
+		eq(Endings.Determine(rogue).Id, "ReformedRogue")
+		ok(Conditions.Check(rogue, SC.ById.W_Security.Requires), "and the security job has its own dilemma")
+		-- Caught, then turned it around.
+		local freed = crook("Freed", 33, 35, 4)
+		Consequences.Apply(freed, { Arrest = true }, rng)
+		ok(Conditions.Check(freed, SC.ById.W_SecondChance.Requires), "prison isn't the end: a second chance")
+		Consequences.Apply(freed, SC.ById.W_SecondChance.ChoiceById.Mentor.Effects, rng)
+		eq(Endings.Determine(freed).Id, "ReformedRogue")
+		-- Only lives that went near crime get these offers.
+		local clean = DT.NewLife("Clean", 34)
+		clean.Age, clean.Stage = 20, 3
+		ok(not Conditions.Check(clean, SC.ById.Y_TheCrew.Requires), "no crew offer for a clean record")
+		ok(not Conditions.Check(clean, SC.ById.W_SecondChance.Requires) and not Conditions.Check(clean, SC.ById.W_OldCrew.Requires), "nor the follow-ups")
+		Consequences.Apply(clean, SC.ById.T_WrongCrowd.ChoiceById.Join.Effects, rng, false, 0) -- joined, not caught
+		eq(clean.Flags.Record, nil)
+		ok(Conditions.Check(clean, SC.ById.Y_TheCrew.Requires), "a teenage scheme leads to the crew")
+	end)
+
+	test("Choices that could get you arrested say so plainly", function()
+		local _, _, _, heist = Consequences.Preview(SC.ById.W_Heist.ChoiceById.Plan.Effects)
+		ok(table.find(heist, "🚓 Risk of arrest"), "the heist warns")
+		local _, _, _, out = Consequences.Preview(SC.ById.W_Heist.ChoiceById.Out.Effects)
+		eq(table.find(out, "🚓 Risk of arrest"), nil, "backing out doesn't")
+		local _, _, _, join = Consequences.Preview(SC.ById.Y_TheCrew.ChoiceById.Join.Effects)
+		ok(table.find(join, "🦹 Small-Time Crook"), "joining the crew shows the new career")
+	end)
+
+	section("Free time: busy choices leave less of it")
+	local PeopleUtil = h.require("ReplicatedStorage.Shared.Util.People")
+	test("Busy choices mean fewer free-time actions next turn; relaxed ones, more", function()
+		local life = DT.NewLife("Busy", 41)
+		eq(PeopleUtil.FreeTime(life), 2, "a normal turn")
+		life.FreeTime = { Turn = #life.Decisions, Delta = -1, Why = "Study every day" }
+		local busy, why = PeopleUtil.FreeTime(life)
+		eq(busy, 1, "after studying every day")
+		ok(why[1] and why[1]:find("Study every day", 1, true), "and says why")
+		table.insert(life.Decisions, { S = "X", C = "Y" })
+		eq(PeopleUtil.FreeTime(life), 2, "only for the turn after that choice")
+		life.FreeTime = { Turn = #life.Decisions, Delta = 1, Why = "Take it easy" }
+		eq(PeopleUtil.FreeTime(life), 3, "a relaxed choice gives more")
+		life.Focus = "Career"
+		eq(PeopleUtil.FreeTime(life), 2, "a Career / School focus takes one away")
+		life.FreeTime = { Turn = #life.Decisions, Delta = -1, Why = "Work late every night" }
+		local least, reasons = PeopleUtil.FreeTime(life)
+		eq(least, 1, "never less than one")
+		eq(#reasons, 2, "both reasons shown")
+		local _, _, _, hard = Consequences.Preview(SC.ById.T_Exams.ChoiceById.Hard.Effects)
+		ok(table.find(hard, "⏳ Less free time"), "the card says so")
+		local _, _, _, beach = Consequences.Preview(SC.ById.T_Exams.ChoiceById.Beach.Effects)
+		ok(table.find(beach, "🌴 More free time"), "and for relaxing too")
+	end)
+
+	test("Through LifeService: study every day, then only one action before the next decision", function()
+		local hf = bootServer({ JobId = "freetime" })
+		local LS = hf.require("ServerScriptService.Server.Services.LifeService")
+		local DS = hf.require("ServerScriptService.Server.Services.DataService")
+		local ActionsF = hf.require("ServerScriptService.Server.Lib.Actions")
+		local SCF = hf.require("ServerScriptService.Server.Content.Scenarios")
+		local player = hf.addPlayer(4401, "Studier")
+		local deadline = os.clock() + 3
+		while not DS.Get(player) and os.clock() < deadline do
+			task.wait(0.02)
+		end
+		ok(DS.Get(player), "the save loaded")
+		DS.Update(player, function(d)
+			local life = hf.require("ReplicatedStorage.Shared.Data.DataTemplate").NewLife("Studier", 4401)
+			life.Stage, life.Age = 2, 15
+			life.CurrentScenario = "T_Exams"
+			d.Slots.Slot1 = life
+			d.ActiveSlot = "Slot1"
+		end)
+		local function life()
+			return DS.Get(player).Slots.Slot1
+		end
+		local okC = LS.MakeChoice(player, "T_Exams", "Hard")
+		ok(okC, "chose to study every day")
+		eq(ActionsF.ActionsLeft(life()), 1, "one action this turn")
+		local parent = PeopleUtil.ByRole(life(), "Parent")[1]
+		ok((LS.Interact(player, parent.Id, "Time")), "the one action works")
+		local again, reason = LS.Interact(player, parent.Id, "Time")
+		eq(again, false)
+		eq(reason, "NoActionsLeft", "and then there's no free time left")
+		-- The next decision brings free time back.
+		local _, sc = LS.GetScenario(player)
+		local pick
+		for _, c in ipairs(sc.Choices) do
+			local effects = SCF.ById[sc.Id].ChoiceById[c.Id].Effects
+			if not c.Locked and effects.FreeTime == nil then
+				pick = c
+				break
+			end
+		end
+		ok((LS.MakeChoice(player, sc.Id, pick.Id)), "next decision")
+		eq(ActionsF.ActionsLeft(life()), 2, "a normal turn again")
+		hf.close()
+	end)
+
 	section("People, bonds, loans, investments, lifestyle (Phase 4)")
 	local h4 = bootServer({ JobId = "phase4" })
 	local DT4 = h4.require("ReplicatedStorage.Shared.Data.DataTemplate")

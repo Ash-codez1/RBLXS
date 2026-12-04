@@ -127,6 +127,21 @@ Output then shows how many entries were removed.
 > Test players in Studio aren't Roblox friends. Players in the same Life Circle count as friends for privacy, so they can see each other's futures. Anyone outside your circle sees "keeps their future private" unless you set Settings → Privacy → *My Life Reveals* to **Everyone**.
 > **Invite friends** (the Roblox invite prompt) and **Join their server** only work in the published game, not in Studio.
 
+### Test what's new in Phase 11
+
+1. **Friends' Life Reveals:** start two players and put them in a Life Circle (see above).
+   - In Player1's window, play to the end of Childhood (6 decisions) and watch the Life Reveal.
+   - Player2's window then shows "Player1 just had a Life Reveal…". Press **Watch** to see Player1's most likely futures (and the plot twist, if there was one).
+   - At the end, press **Compare with mine**. Both lives appear side by side, with **How you each got here** listing each life's choices.
+   - Now in Player1's **Settings**, set **My Life Reveals** to **Nobody** and finish the next stage. This time Player2 gets no card.
+2. **Free time:** in Childhood, look for **After School** ("Do your homework first"), **A Hidden Spark** ("Practise music every day") or **The Online Game** ("Grind to the top of the leaderboard").
+   - These choices show "⏳ Less free time" on the card. Pick one, then open **👥 People**: it says "1 action left before your next decision" and why.
+   - "Take a break from screens" (in The Online Game) shows "🌴 More free time" and gives you 3 actions instead.
+3. **The criminal path** is random, so it may take a few lives to find.
+   - As a teen, if **The Wrong Crowd** comes up, choose **Join them**. In Young Adulthood, **An Offer You Should Refuse** is then more likely to appear. Choose **Join the crew**.
+   - Your career is now crime: the **🔮 Future** panel shows your yearly risk of being caught, and heists and cons can come up. If you're caught, the outcome card says "🚓 Arrested!" and you lose most of your money.
+   - The automated tests play through all of it (arrests, the ways out, and the three new endings), so you don't need to.
+
 ---
 
 ## For ongoing development: live sync with Rojo
@@ -201,4 +216,4 @@ lune run tests/tools/calibrate.luau 600 555
 - **Red error in Output:** copy the whole red line (and the lines under it) and paste it to Claude. It will point straight at the problem.
 - **The screen stays on "Loading your life…":** check Output for errors starting with `[DataService]`.
 - **Text looks like a different font:** harmless. Studio is still downloading the font.
-- **No sound:** expected for now. Add sound ids in `ReplicatedStorage › Shared › Data › SoundIds`.
+- **No sound:** expected until the six sound files are uploaded and their ids pasted into `ReplicatedStorage › Shared › Data › SoundIds` (README §3, "Adding the sound"). If only one sound is missing, check that its id is pasted on the right line. In a group game, also check that the sound belongs to, or is shared with, that group.

@@ -109,7 +109,7 @@ World.Workplaces = {
 	Studio = { Name = "Starlight Studios", District = "CareerRow", Careers = { "Singer", "Actor", "Musician", "Artist" } },
 	Lab = { Name = "the Science Lab", District = "CareerRow", Careers = { "Scientist", "Astronaut" } },
 	Court = { Name = "the Courthouse", District = "CareerRow", Careers = { "Lawyer" } },
-	Police = { Name = "the Police Station", District = "CareerRow", Careers = { "PoliceOfficer" } },
+	Police = { Name = "the Police Station", District = "CareerRow", Careers = { "PoliceOfficer", "SecurityExpert" } },
 	Workshop = { Name = "the Workshop", District = "CareerRow", Careers = { "Tradesperson" } },
 	Arena = { Name = "Willow Arena", District = "Park", Careers = { "Athlete" } },
 }

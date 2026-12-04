@@ -327,6 +327,9 @@ Achievements.List = {
 	a({ Id = "S_Jackpot", Name = "Jackpot!", Icon = "🎰", Category = "Secret", Secret = true, Coins = 100, Hint = "Fortune favours the bold… and the lucky.", Description = "Get the Lucky One ending.", Progress = hasFlag("EndingsSeen", "LuckyOne") }),
 	a({ Id = "S_Comeback", Name = "Rise from the Ashes", Icon = "🔥", Category = "Secret", Secret = true, Coins = 100, Hint = "Hit rock bottom, then climb.", Description = "Get the Comeback Kid ending.", Progress = hasFlag("EndingsSeen", "ComebackKid") }),
 	a({ Id = "S_Unlucky", Name = "Murphy's Law", Icon = "🌧️", Category = "Secret", Secret = true, Coins = 100, Hint = "Some lives just go wrong.", Description = "Get the Unlucky One ending.", Progress = hasFlag("EndingsSeen", "UnluckyOne") }),
+	a({ Id = "S_Mastermind", Name = "Never Caught", Icon = "🦹", Category = "Secret", Secret = true, Coins = 100, Hint = "They say crime never pays…", Description = "Get The Mastermind ending.", Progress = hasFlag("EndingsSeen", "Mastermind") }),
+	a({ Id = "S_Jailbird", Name = "Crime Doesn't Pay", Icon = "🚓", Category = "Secret", Secret = true, Coins = 60, Hint = "Fast money has a price.", Description = "Get The Jailbird ending.", Progress = hasFlag("EndingsSeen", "Jailbird") }),
+	a({ Id = "S_Reformed", Name = "Second Chances", Icon = "🕊️", Category = "Secret", Secret = true, Coins = 120, Hint = "Everyone deserves a second chance.", Description = "Get The Reformed Rogue ending.", Progress = hasFlag("EndingsSeen", "ReformedRogue") }),
 	a({ Id = "S_Astronaut", Name = "To the Stars", Icon = "🚀", Category = "Secret", Secret = true, Coins = 150, Hint = "Reach for the stars.", Description = "Become an astronaut.", Progress = hasFlag("CareersHeld", "Astronaut") }),
 	a({ Id = "S_Billionaire", Name = "Billionaire", Icon = "💎", Category = "Secret", Secret = true, Coins = 200, Hint = "More money than you could ever spend.", Description = "Reach a net worth of $1,000,000,000.", Progress = function(data)
 		return if lifetime(data, "HighestNetWorth") >= 1e9 then 1 else 0, 1
@@ -452,6 +455,12 @@ return {
 	Each career has 5 levels. Salary at level L = Salary × (1 + 0.3 × (L − 1)).
 	Special careers (Astronaut, ProGamer) are only reachable through rare
 	branches.
+
+	Crime: a Criminal career pays, but every year there's a chance of being
+	caught (Careers.ArrestChance; Lib/Yearly rolls it). An arrest ends the
+	career, takes most of the money and goes on the record. The way out is
+	going straight, e.g. as a SecurityExpert ("you know how thieves think").
+	Criminals have no Lifeville workplace (NoWorkplace): no extra shifts.
 ]]
 
 local Careers = {}
@@ -478,6 +487,9 @@ Careers.Info = {
 	RealEstate = { Icon = "🏘️", Salary = 50000, Category = "Business", Levels = { "Estate Agent", "Property Investor", "Property Developer", "Property Mogul", "Real Estate Tycoon" } },
 	Tradesperson = { Icon = "🔧", Salary = 32000, Category = "Trades", Levels = { "Apprentice", "Electrician", "Senior Electrician", "Contractor", "Firm Owner" } },
 	ShopAssistant = { Icon = "🛒", Salary = 22000, Category = "Retail", Levels = { "Shop Assistant", "Supervisor", "Assistant Manager", "Store Manager", "Area Manager" } },
+	SecurityExpert = { Icon = "🛡️", Salary = 44000, Category = "Public Service", Levels = { "Security Guard", "Security Specialist", "Security Consultant", "Head of Security", "Security Legend" } },
+	-- Crime (it rarely ends well)
+	Criminal = { Icon = "🦹", Salary = 36000, Category = "Crime", ArrestRisk = 0.05, NoWorkplace = true, Levels = { "Small-Time Crook", "Con Artist", "Master Thief", "Crime Boss", "Criminal Mastermind" } },
 	-- Special careers
 	Astronaut = { Icon = "🚀", Salary = 120000, Category = "Special", Special = true, Levels = { "Astronaut Candidate", "Astronaut", "Mission Specialist", "Mission Commander", "Space Legend" } },
 	ProGamer = { Icon = "🎮", Salary = 40000, Category = "Special", Special = true, Levels = { "Amateur Pro", "Pro Gamer", "Team Captain", "World Champion", "Esports Legend" } },
@@ -498,6 +510,16 @@ function Careers.SalaryAt(id: string, level: number): number
 		return 0
 	end
 	return math.floor(info.Salary * (1 + 0.3 * (math.clamp(level, 1, Careers.MaxLevel) - 1)))
+end
+
+-- The chance each year that a crime career ends in an arrest (0 for honest
+-- careers). Bigger jobs higher up mean more risk; a sharp mind helps a little.
+function Careers.ArrestChance(id: string, level: number, intelligence: number): number
+	local info = Careers.Info[id]
+	if not info or not info.ArrestRisk then
+		return 0
+	end
+	return math.clamp(info.ArrestRisk + 0.012 * (math.clamp(level, 1, Careers.MaxLevel) - 1) - math.max(0, intelligence - 50) / 2500, 0.02, 0.2)
 end
 
 function Careers.TitleAt(id: string, level: number): string
@@ -1408,6 +1430,7 @@ return LifeStages
 	PerYear: stat changes per year. BondDecay: change to yearly bond decay
 	(negative = bonds grow). SavingsBonus adds to the savings rate.
 	PromotionMultiplier scales the automatic promotion chance.
+	FreeTime changes the free-time actions you get each turn (People.FreeTime).
 	Under 19, "Career" focus means schoolwork and boosts Intelligence instead.
 ]]
 
@@ -1421,9 +1444,9 @@ Lifestyle.Info = {
 		PerYear = { Happiness = 0.3, Health = 0.2 },
 	},
 	Career = {
-		Icon = "💼", Title = "Career / School", Description = "Work hard and climb faster. Relationships and health suffer a little.",
+		Icon = "💼", Title = "Career / School", Description = "Work hard and climb faster. Less free time; relationships and health suffer a little.",
 		PerYear = { Career = 1.5, Health = -0.4 }, YouthPerYear = { Intelligence = 1.2, Happiness = -0.2 },
-		BondDecay = { All = 1 }, PromotionMultiplier = 1.6,
+		BondDecay = { All = 1 }, PromotionMultiplier = 1.6, FreeTime = -1,
 	},
 	Family = {
 		Icon = "🏡", Title = "Family", Description = "Put loved ones first. Family bonds grow stronger; career slows.",
@@ -1786,14 +1809,30 @@ return {
             <string name="Name">SoundIds</string>
             <string name="Source"><![CDATA[--[[
 	SoundIds  (ReplicatedStorage.Shared.Data.SoundIds)
-	Audio asset ids used by AudioController. Fill these in with sounds from the
-	Creator Store (Toolbox → Audio) that you have permission to use, e.g.
-	Click = "rbxassetid://1234567890". Empty entries are skipped silently, so the
-	game runs fine before audio is added.
+	Audio asset ids used by AudioController and AmbienceController.
+
+	The game's own sounds are in the audio/ folder of the project (made by
+	tools/audio/make_audio.py). Upload those six files to Roblox and paste
+	each one's id here, as "rbxassetid://<number>" (README.md, "Adding the
+	sound", has the steps):
+	  SfxSheet       audio/cyl_sfx.ogg          every short sound effect
+	  AmbienceSheet  audio/cyl_ambience.ogg     Lifeville ambience + busker
+	  MenuMusic      audio/cyl_music_menu.ogg
+	  GameMusic      audio/cyl_music_game.ogg
+	  WorldMusic     audio/cyl_music_world.ogg
+	  RevealMusic    audio/cyl_music_reveal.ogg
+
+	Every other entry can stay empty: it plays its part of a sheet (see
+	SoundSheet). To use a different sound for one of them, put that sound's
+	id there instead; it then wins over the sheet. Empty ids are silent, so
+	the game runs fine before any audio is added.
 ]]
 
 return {
-	-- UI
+	-- The two sheets (one uploaded file each, holding many sounds)
+	SfxSheet = "",
+	AmbienceSheet = "",
+	-- UI sound effects (empty: from SfxSheet)
 	Click = "",
 	Select = "",
 	Confirm = "",
@@ -1809,7 +1848,9 @@ return {
 	MenuMusic = "",
 	GameMusic = "",
 	WorldMusic = "", -- while exploring Lifeville
-	-- Ambience (looped, explore mode): one per district type, plus night
+	RevealMusic = "", -- during Life Reveals
+	-- Ambience (looped, explore mode; empty: from AmbienceSheet): one per
+	-- district type, plus night
 	AmbientPlaza = "",
 	AmbientSchool = "",
 	AmbientPark = "",
@@ -1824,6 +1865,47 @@ return {
           </Properties>
         </Item>
         <Item class="ModuleScript" referent="21">
+          <Properties>
+            <string name="Name">SoundSheet</string>
+            <string name="Source"><![CDATA[--[[
+	SoundSheet  (ReplicatedStorage.Shared.Data.SoundSheet)
+	Made by tools/audio/make_audio.py, so edit that rather than this file.
+	Where each sound sits inside the two audio sheets, as { start, end } in
+	seconds from the start of the file:
+	  Sfx       short effects in audio/cyl_sfx.ogg (SoundIds.SfxSheet)
+	  Ambience  looping ambience and the busker's song in
+	            audio/cyl_ambience.ogg (SoundIds.AmbienceSheet)
+	AudioController and AmbienceController play these parts of the sheets.
+]]
+
+return {
+	Sfx = {
+		Click = { 0.25, 0.31 },
+		Select = { 0.81, 0.97 },
+		Confirm = { 1.47, 2.27 },
+		Locked = { 2.77, 3.07 },
+		Positive = { 3.57, 4.57 },
+		Negative = { 5.07, 5.87 },
+		AgeUp = { 6.37, 7.32 },
+		StageComplete = { 7.82, 10.12 },
+		Notify = { 10.62, 11.42 },
+	},
+	Ambience = {
+		AmbientPlaza = { 0.25, 12.25 },
+		AmbientSchool = { 13.25, 25.25 },
+		AmbientPark = { 26.25, 38.25 },
+		AmbientResidential = { 39.25, 51.25 },
+		AmbientHospital = { 52.25, 64.25 },
+		AmbientCity = { 65.25, 77.25 },
+		AmbientHarbour = { 78.25, 90.25 },
+		AmbientNight = { 91.25, 103.25 },
+		BuskerMusic = { 104.25, 124.25 },
+	},
+}
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="22">
           <Properties>
             <string name="Name">StatDefinitions</string>
             <string name="Source"><![CDATA[--[[
@@ -1869,7 +1951,7 @@ return StatDefinitions
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="22">
+        <Item class="ModuleScript" referent="23">
           <Properties>
             <string name="Name">Traits</string>
             <string name="Source"><![CDATA[--[[
@@ -1929,7 +2011,7 @@ return Traits
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="23">
+        <Item class="ModuleScript" referent="24">
           <Properties>
             <string name="Name">World</string>
             <string name="Source"><![CDATA[--[[
@@ -2043,7 +2125,7 @@ World.Workplaces = {
 	Studio = { Name = "Starlight Studios", District = "CareerRow", Careers = { "Singer", "Actor", "Musician", "Artist" } },
 	Lab = { Name = "the Science Lab", District = "CareerRow", Careers = { "Scientist", "Astronaut" } },
 	Court = { Name = "the Courthouse", District = "CareerRow", Careers = { "Lawyer" } },
-	Police = { Name = "the Police Station", District = "CareerRow", Careers = { "PoliceOfficer" } },
+	Police = { Name = "the Police Station", District = "CareerRow", Careers = { "PoliceOfficer", "SecurityExpert" } },
 	Workshop = { Name = "the Workshop", District = "CareerRow", Careers = { "Tradesperson" } },
 	Arena = { Name = "Willow Arena", District = "Park", Careers = { "Athlete" } },
 }
@@ -2124,7 +2206,7 @@ return World
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="24">
+        <Item class="ModuleScript" referent="25">
           <Properties>
             <string name="Name">WorldSpots</string>
             <string name="Source"><![CDATA[--[[
@@ -2356,7 +2438,7 @@ return WorldSpots
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Net</string>
           <string name="Source"><![CDATA[--[[
@@ -2537,7 +2619,7 @@ Net._allow = allow
 return Net
 ]]></string>
         </Properties>
-        <Item class="ModuleScript" referent="26">
+        <Item class="ModuleScript" referent="27">
           <Properties>
             <string name="Name">RemoteDefinitions</string>
             <string name="Source"><![CDATA[--[[
@@ -2569,6 +2651,7 @@ return {
 		GroupVote = {}, -- live vote tally
 		GroupEventResult = {}, -- what the group chose and what it meant for YOUR life
 		GroupReveal = {}, -- a group Life Reveal session
+		FriendMoment = {}, -- someone in your circle finished a stage or a life: watch it?
 		-- ===== City events (CityEventService), S->C =====
 		CityEvent = {}, -- a server-wide invitation
 		CityEventSummary = {}, -- how many people joined
@@ -2654,11 +2737,11 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="27">
+      <Item class="Folder" referent="28">
         <Properties>
           <string name="Name">Util</string>
         </Properties>
-        <Item class="ModuleScript" referent="28">
+        <Item class="ModuleScript" referent="29">
           <Properties>
             <string name="Name">Budget</string>
             <string name="Source"><![CDATA[--[[
@@ -2767,7 +2850,7 @@ return Budget
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="29">
+        <Item class="ModuleScript" referent="30">
           <Properties>
             <string name="Name">Daily</string>
             <string name="Source"><![CDATA[--[[
@@ -2800,7 +2883,7 @@ return Daily
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="30">
+        <Item class="ModuleScript" referent="31">
           <Properties>
             <string name="Name">Endings</string>
             <string name="Source"><![CDATA[--[[
@@ -2857,6 +2940,20 @@ Endings.List = {
 	{ Id = "LuckyOne", Title = "The Lucky One", Icon = "🎰", Coins = 40, Line = "One ticket. Every number. {name}'s life was never the same.",
 		Check = function(life)
 			return flag(life, "LotteryWinner")
+		end },
+	-- Crime: never caught, caught, or turned around.
+	{ Id = "Mastermind", Title = "The Mastermind", Icon = "🦹", Coins = 40, Line = "{name} pulled off the perfect crimes and was never caught… but never once stopped looking over their shoulder.",
+		Check = function(life)
+			local b = best(life)
+			return b.Id == "Criminal" and b.Level >= 4 and not flag(life, "Jailed", "Reformed")
+		end },
+	{ Id = "Jailbird", Title = "The Jailbird", Icon = "🚓", Coins = 25, Line = "{name} chose the fast money, and paid for it with years behind bars.",
+		Check = function(life)
+			return flag(life, "JailedTwice") or (flag(life, "Jailed") and not flag(life, "Reformed"))
+		end },
+	{ Id = "ReformedRogue", Title = "The Reformed Rogue", Icon = "🕊️", Coins = 45, Line = "{name} made big mistakes and paid for them, then spent the rest of their life putting things right.",
+		Check = function(life)
+			return flag(life, "Reformed") and life.Career.Id ~= "Criminal"
 		end },
 	{ Id = "Tycoon", Title = "The Tycoon", Icon = "🏙️", Coins = 50, Line = "{name} built an empire from a single idea.",
 		Check = function(life)
@@ -2970,7 +3067,7 @@ return Endings
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="31">
+        <Item class="ModuleScript" referent="32">
           <Properties>
             <string name="Name">Format</string>
             <string name="Source"><![CDATA[--[[
@@ -3023,7 +3120,7 @@ return Format
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">Futures</string>
             <string name="Source"><![CDATA[--[[
@@ -3044,6 +3141,7 @@ return Format
 	  suite to check that predictions are genuinely predictive.
 
 	Futures.Headline(predictions) -> headline, warning?
+	Futures.HeadlineAbout(predictions, name) -> the same, about someone else
 	Futures.Archetype(predictions) -> "Luxury" | "Family" | "Fame" | ...
 ]]
 
@@ -3056,17 +3154,17 @@ local Futures = {}
 Futures.FinalAge = 85
 
 Futures.Info = {
-	Millionaire = { Icon = "💰", Title = "Millionaire", Archetype = "Luxury", Positive = true, Headline = "Your decisions suggest you could become a millionaire." },
-	Career = { Icon = "💼", Title = "Top of your field", Archetype = "Career", Positive = true, Headline = "You're on track for a hugely successful career." },
-	Family = { Icon = "👨‍👩‍👧", Title = "Happy family", Archetype = "Family", Positive = true, Headline = "Your future suggests a warm, happy family life." },
-	Fame = { Icon = "🌟", Title = "Famous", Archetype = "Fame", Positive = true, Headline = "You're on the path to becoming a famous celebrity." },
-	Genius = { Icon = "🧠", Title = "Brilliant mind", Archetype = "Genius", Positive = true, Headline = "Your mind could take you to extraordinary places." },
-	Healthy = { Icon = "💪", Title = "Long, healthy life", Archetype = "Health", Positive = true, Headline = "You're on course for a long and healthy life." },
-	Respected = { Icon = "🏅", Title = "Widely respected", Archetype = "Hero", Positive = true, Headline = "People are going to look up to you." },
-	Content = { Icon = "😊", Title = "Truly happy", Archetype = "Content", Positive = true, Headline = "Your choices point towards a genuinely happy life." },
-	Adventurer = { Icon = "🧭", Title = "Adventurer", Archetype = "Adventure", Positive = true, Headline = "A life of adventure is calling you." },
-	Struggling = { Icon = "🌧️", Title = "Hard times", Archetype = "Difficult", Positive = false, Headline = "Your financial decisions could put your future at risk." },
-	Lonely = { Icon = "🪑", Title = "Lonely later life", Archetype = "Lonely", Positive = false, Headline = "You could end up lonely if you're not careful." },
+	Millionaire = { Icon = "💰", Title = "Millionaire", Archetype = "Luxury", Positive = true, Headline = "Your decisions suggest you could become a millionaire.", Them = "could become a millionaire." },
+	Career = { Icon = "💼", Title = "Top of your field", Archetype = "Career", Positive = true, Headline = "You're on track for a hugely successful career.", Them = "is on track for a hugely successful career." },
+	Family = { Icon = "👨‍👩‍👧", Title = "Happy family", Archetype = "Family", Positive = true, Headline = "Your future suggests a warm, happy family life.", Them = "is heading for a warm, happy family life." },
+	Fame = { Icon = "🌟", Title = "Famous", Archetype = "Fame", Positive = true, Headline = "You're on the path to becoming a famous celebrity.", Them = "is on the path to becoming a famous celebrity." },
+	Genius = { Icon = "🧠", Title = "Brilliant mind", Archetype = "Genius", Positive = true, Headline = "Your mind could take you to extraordinary places.", Them = "has a mind that could go to extraordinary places." },
+	Healthy = { Icon = "💪", Title = "Long, healthy life", Archetype = "Health", Positive = true, Headline = "You're on course for a long and healthy life.", Them = "is on course for a long and healthy life." },
+	Respected = { Icon = "🏅", Title = "Widely respected", Archetype = "Hero", Positive = true, Headline = "People are going to look up to you.", Them = "is going to be someone people look up to." },
+	Content = { Icon = "😊", Title = "Truly happy", Archetype = "Content", Positive = true, Headline = "Your choices point towards a genuinely happy life.", Them = "is heading for a genuinely happy life." },
+	Adventurer = { Icon = "🧭", Title = "Adventurer", Archetype = "Adventure", Positive = true, Headline = "A life of adventure is calling you.", Them = "has a life of adventure calling." },
+	Struggling = { Icon = "🌧️", Title = "Hard times", Archetype = "Difficult", Positive = false, Headline = "Your financial decisions could put your future at risk.", Them = "could be heading for hard times with money." },
+	Lonely = { Icon = "🪑", Title = "Lonely later life", Archetype = "Lonely", Positive = false, Headline = "You could end up lonely if you're not careful.", Them = "could end up lonely later in life." },
 }
 
 -- What each future means at age 85 (tuned so each is meaningful, not a given).
@@ -3413,6 +3511,17 @@ function Futures.Headline(predictions): (string, string?)
 	return headline, warning
 end
 
+-- The headline about someone else ("Sam could become a millionaire."), for
+-- friends' reveals.
+function Futures.HeadlineAbout(predictions, name: string): string
+	local positives = Futures.Sorted(predictions)
+	local best = positives[1]
+	if best and best.Pct >= 55 then
+		return name .. " " .. Futures.Info[best.Id].Them
+	end
+	return name .. "'s future is wide open. One big decision could change everything."
+end
+
 function Futures.Archetype(predictions): string
 	local positives, risks = Futures.Sorted(predictions)
 	if risks[1].Pct >= 55 and risks[1].Pct >= positives[1].Pct then
@@ -3425,7 +3534,7 @@ return Futures
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="33">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">People</string>
             <string name="Source"><![CDATA[--[[
@@ -3444,11 +3553,48 @@ return Futures
 ]]
 
 local NamePool = require(script.Parent.Parent.Data.NamePool)
+local Lifestyle = require(script.Parent.Parent.Data.Lifestyle)
 
 local People = {}
 
 People.MaxFriends = 6
-People.ActionsPerTurn = 2
+People.ActionsPerTurn = 2 -- free-time actions in a normal turn (see People.FreeTime)
+People.MinActions = 1
+People.MaxActions = 3
+
+--[[
+	Free time: how many People/Lifeville actions this turn allows. Busy
+	choices (studying every day, working late) leave less of it for the turn
+	after them, relaxed ones more (a choice's Effects.FreeTime = -1 or 1,
+	recorded by LifeService as life.FreeTime = { Turn, Delta, Why }), and a
+	Career / School focus means less free time every turn.
+	Returns actions, and the reasons the turn differs from a normal one.
+]]
+function People.FreeTime(life): (number, { string })
+	local delta, why = 0, {}
+	local recent = life.FreeTime
+	if type(recent) == "table" and recent.Turn == #life.Decisions and type(recent.Delta) == "number" then
+		delta += recent.Delta
+		if type(recent.Why) == "string" then
+			table.insert(why, (if recent.Delta < 0 then "⏳ Busy after \"%s\"" else "🌴 Time to spare after \"%s\""):format(recent.Why))
+		end
+	end
+	local focus = Lifestyle.Info[life.Focus or "Balanced"]
+	if focus and focus.FreeTime then
+		delta += focus.FreeTime
+		table.insert(why, ("%s %s focus: %s free time"):format(focus.Icon, focus.Title, if focus.FreeTime < 0 then "less" else "more"))
+	end
+	return math.clamp(People.ActionsPerTurn + delta, People.MinActions, People.MaxActions), why
+end
+
+-- Actions still free before the next decision.
+function People.ActionsLeft(life): number
+	local allowed = People.FreeTime(life)
+	if life.ActionTurn ~= #life.Decisions then
+		return allowed
+	end
+	return math.max(0, allowed - life.ActionsUsed)
+end
 
 People.Roles = {
 	Parent = { Label = "Parent", Icon = "🧑‍🍼", Decay = 1, Weight = 1, StartBond = 70 },
@@ -3612,7 +3758,7 @@ return People
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Signal</string>
             <string name="Source"><![CDATA[--[[
@@ -3685,7 +3831,7 @@ return Signal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">StatMath</string>
             <string name="Source"><![CDATA[--[[
@@ -3763,7 +3909,7 @@ return StatMath
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">Style</string>
             <string name="Source"><![CDATA[--[[
@@ -3829,7 +3975,7 @@ return Style
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="37">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">TableUtil</string>
             <string name="Source"><![CDATA[--[[
@@ -4068,19 +4214,19 @@ return TableUtil
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="38">
+  <Item class="ServerScriptService" referent="39">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Folder" referent="39">
+    <Item class="Folder" referent="40">
       <Properties>
         <string name="Name">Server</string>
       </Properties>
-      <Item class="Folder" referent="40">
+      <Item class="Folder" referent="41">
         <Properties>
           <string name="Name">Content</string>
         </Properties>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">CityEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -4120,7 +4266,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">Events</string>
             <string name="Source"><![CDATA[--[[
@@ -4241,7 +4387,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">GroupScenarios</string>
             <string name="Source"><![CDATA[--[[
@@ -4489,7 +4635,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">Scenarios</string>
             <string name="Source"><![CDATA[--[[
@@ -4510,6 +4656,7 @@ return {
 	  Requires + LockHint   choice is shown LOCKED with the hint unless Requires
 	                        passes, which hints at hidden branches and encourages replays
 	  Mystery = true        consequence preview hidden ("???")
+	  Effects.FreeTime      -1 / 1: less / more free time the turn after (People.FreeTime)
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -4594,6 +4741,12 @@ local function validateEffects(where, effects, requires)
 			total += outcome.Chance
 		end
 		checkBlock(where .. " outcome " .. i, outcome)
+		if outcome.FreeTime ~= nil then
+			issue(where .. ": FreeTime belongs on the choice itself, not an outcome")
+		end
+	end
+	if effects.FreeTime ~= nil and effects.FreeTime ~= -1 and effects.FreeTime ~= 1 then
+		issue(where .. ": FreeTime must be -1 or 1")
 	end
 	if total > 1.0001 then
 		issue(where .. ": outcome chances add up to more than 1")
@@ -4818,7 +4971,7 @@ end
 return Scenarios
 ]]></string>
           </Properties>
-          <Item class="ModuleScript" referent="45">
+          <Item class="ModuleScript" referent="46">
             <Properties>
               <string name="Name">Adult</string>
               <string name="Source"><![CDATA[--[[
@@ -4853,7 +5006,7 @@ return {
 		Once = true, Weight = 1.5, Requires = { HasCareer = true },
 		Choices = {
 			{ Id = "Overtime", Text = "Work late every night", Description = "Prove your commitment.",
-				Effects = { Stats = { Career = 6, Health = -5, Relationships = -3 }, Traits = { Ambitious = 1 }, Story = "{name} worked late every night for months.",
+				Effects = { FreeTime = -1, Stats = { Career = 6, Health = -5, Relationships = -3 }, Traits = { Ambitious = 1 }, Story = "{name} worked late every night for months.",
 					Outcomes = { { Chance = 0.6, Promote = 1, Story = "It paid off: they got the promotion!" } } } },
 			{ Id = "Network", Text = "Build relationships with the bosses", Description = "It's who you know.",
 				Effects = { Stats = { Popularity = 4, Career = 3 }, Story = "{name} became the boss's favourite lunch companion.",
@@ -4898,7 +5051,7 @@ return {
 			{ Id = "Single", Text = "Embrace the single life", Description = "Happily independent.",
 				Effects = { Stats = { Happiness = 5 }, Flags = { "HappilySingle" }, Story = "{name} realised they were genuinely happy on their own." } },
 			{ Id = "Career", Text = "Focus on your career", Description = "Love can find you later.",
-				Effects = { Stats = { Career = 5, Happiness = -1 }, Story = "{name} threw themselves into work." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Happiness = -1 }, Story = "{name} threw themselves into work." } },
 		},
 	},
 	{
@@ -4907,7 +5060,7 @@ return {
 		Once = true, Weight = 3, Requires = { Partner = true, MaxChildren = 0 },
 		Choices = {
 			{ Id = "Baby", Text = "Have a baby", Description = "Sleepless nights, endless love.",
-				Effects = { Children = 1, Money = -3000, Stats = { Happiness = 10, Health = -3, Relationships = 6 }, Story = "{name} became a parent. Nothing would ever be the same." } },
+				Effects = { FreeTime = -1, Children = 1, Money = -3000, Stats = { Happiness = 10, Health = -3, Relationships = 6 }, Story = "{name} became a parent. Nothing would ever be the same." } },
 			{ Id = "Adopt", Text = "Adopt a child", Description = "Give a child a loving home.",
 				Effects = { Children = 1, Money = -4000, Stats = { Happiness = 9, Reputation = 5, Relationships = 6 }, Traits = { Kind = 1 }, Story = "{name} adopted a child and gave them a loving home." } },
 			{ Id = "Wait", Text = "Wait a few years", Description = "Not quite ready.",
@@ -4987,7 +5140,7 @@ return {
 		Priority = 9, Once = true, Requires = { Flags = { "SpaceInvite" } },
 		Choices = {
 			{ Id = "Go", Text = "Accept and train for space", Description = "The ultimate adventure.",
-				Effects = { Career = "Astronaut", Stats = { Reputation = 10, Popularity = 10, Happiness = 8, Health = 3 }, Flags = { "Astronaut" }, Story = "{name} passed astronaut training. Years later, they looked down at Earth from orbit." } },
+				Effects = { FreeTime = -1, Career = "Astronaut", Stats = { Reputation = 10, Popularity = 10, Happiness = 8, Health = 3 }, Flags = { "Astronaut" }, Story = "{name} passed astronaut training. Years later, they looked down at Earth from orbit." } },
 			{ Id = "Family", Text = "Decline for your family", Description = "Some dreams can wait.",
 				Effects = { Stats = { Relationships = 6, Happiness = -3 }, Story = "{name} turned down space to stay with the people they loved." } },
 			{ Id = "Advise", Text = "Join as a ground-team adviser", Description = "Help from Earth.",
@@ -5003,7 +5156,7 @@ return {
 				Effects = { Promote = 1, Money = 50000, Stats = { Popularity = 8, Happiness = 4 }, Story = "{name} signed the deal of a lifetime.",
 					Outcomes = { { Chance = 0.35, Promote = 1, Money = 400000, Stats = { Popularity = 10 }, Flags = { "Celebrity" }, Story = "It was a massive hit. {name} became a star!" }, { Chance = 0.25, Stats = { Happiness = -6, Popularity = -4 }, Story = "But the project flopped, and critics were brutal." } } } },
 			{ Id = "Tour", Text = "Go on a world tour", Description = "Every night a new city.",
-				Effects = { Money = 30000, Stats = { Popularity = 9, Health = -6, Relationships = -3 }, Story = "{name} toured the world. Exhausting and unforgettable." } },
+				Effects = { FreeTime = -1, Money = 30000, Stats = { Popularity = 9, Health = -6, Relationships = -3 }, Story = "{name} toured the world. Exhausting and unforgettable." } },
 			{ Id = "Indie", Text = "Stay independent", Description = "Creative control matters.",
 				Effects = { Stats = { Happiness = 6, Reputation = 6 }, Story = "{name} stayed independent and kept full creative control." } },
 			{ Id = "Leave", Text = "Step out of the spotlight", Description = "Fame isn't for you.",
@@ -5046,9 +5199,9 @@ return {
 		Boost = { Stats = { Health = { Max = 45, Multiplier = 2 } } },
 		Choices = {
 			{ Id = "Holiday", Text = "Take a proper holiday", Description = "Two weeks, no emails.",
-				Effects = { Money = -3000, Stats = { Health = 7, Happiness = 7 }, Story = "{name} took two weeks off and came back a new person." } },
+				Effects = { FreeTime = 1, Money = -3000, Stats = { Health = 7, Happiness = 7 }, Story = "{name} took two weeks off and came back a new person." } },
 			{ Id = "Push", Text = "Push through it", Description = "Rest is for the weak.",
-				Effects = { Stats = { Career = 5, Health = -8, Happiness = -4 }, Story = "{name} pushed through, but it cost them." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Health = -8, Happiness = -4 }, Story = "{name} pushed through, but it cost them." } },
 			{ Id = "Talk", Text = "Talk to someone about it", Description = "A therapist, a friend, a doctor.",
 				Effects = { Stats = { Health = 6, Happiness = 6 }, Flags = { "SelfCare" }, Story = "{name} opened up about how they were feeling. It helped more than they expected." } },
 			{ Id = "Habits", Text = "Overhaul your lifestyle", Description = "Sleep, food, exercise.",
@@ -5113,7 +5266,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="46">
+          <Item class="ModuleScript" referent="47">
             <Properties>
               <string name="Name">Childhood</string>
               <string name="Source"><![CDATA[--[[
@@ -5199,6 +5352,7 @@ return {
 				Text = "Do your homework first",
 				Description = "Get it out of the way.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Intelligence = 5, Reputation = 2, Happiness = -2 },
 					Traits = { Studious = 1 },
 					Story = "{name} finished every bit of homework before doing anything fun.",
@@ -5449,6 +5603,7 @@ return {
 				Text = "Practise music every day",
 				Description = "Melodies keep popping into your head.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Happiness = 4, Intelligence = 3, Popularity = 2 },
 					Traits = { Creative = 1 },
 					Flags = { "MusicTalent" },
@@ -5607,6 +5762,7 @@ return {
 				Text = "Grind to the top of the leaderboard",
 				Description = "Glory awaits.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Popularity = 5, Intelligence = 1, Health = -3 },
 					Flags = { "CompetitiveGamer" },
 					Story = "{name} climbed the leaderboard week after week.",
@@ -5631,6 +5787,7 @@ return {
 				Text = "Take a break from screens",
 				Description = "Touch some grass.",
 				Effects = {
+					FreeTime = 1,
 					Stats = { Health = 4, Happiness = -1 },
 					Story = "{name} decided to take a break and rediscovered their bike.",
 				},
@@ -5750,7 +5907,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="47">
+          <Item class="ModuleScript" referent="48">
             <Properties>
               <string name="Name">LifeAndWork</string>
               <string name="Source"><![CDATA[--[[
@@ -5766,6 +5923,97 @@ return {
 local YOUNG, ADULT, MID, OLD = 3, 4, 5, 6
 
 return {
+	-- ===================== CRIME (it rarely ends well) =====================
+	-- In: Y_TheCrew, W_OldCrew. Out: arrested (W_ outcomes, or the yearly
+	-- arrest risk in Lib/Yearly), or going straight (W_Heist.Warn,
+	-- W_GoStraight, then W_SecondChance). Endings: The Mastermind, The
+	-- Jailbird, The Reformed Rogue.
+	{
+		Id = "W_Heist", Stages = { YOUNG, ADULT, MID }, Icon = "💎", Title = "The Big Heist",
+		Description = "The crew has a plan: the Lifeville Museum's famous Star Diamond, on the night of the gala. \"One night,\" they say, \"and we never have to work again.\"",
+		Once = true, Weight = 2, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Plan", Text = "Plan every detail", Description = "Months of careful planning.",
+				Effects = { Stats = { Intelligence = 3, Health = -2 }, Story = "{name} spent months planning the perfect heist.",
+					Outcomes = { { Chance = 0.5, Money = 250000, Promote = 1, Story = "It worked. The diamond vanished, and so did the crew." }, { Chance = 0.5, Arrest = true, Story = "A guard changed shifts early. Alarms. Sirens. It was over." } } } },
+			{ Id = "Rush", Text = "Do it tonight", Description = "No time like the present.",
+				Effects = { Story = "{name} went in that very night.",
+					Outcomes = { { Chance = 0.25, Money = 250000, Promote = 1, Story = "Somehow, impossibly, it worked." }, { Chance = 0.75, Arrest = true, Story = "They tripped the very first alarm. The police were waiting outside." } } } },
+			{ Id = "Out", Text = "Back out of the job", Description = "Something feels wrong.",
+				Effects = { Stats = { Happiness = 2, Career = -3 }, Story = "{name} backed out. Later they heard the museum had doubled its guards that night." } },
+			{ Id = "Warn", Text = "Warn the museum and quit crime", Description = "Go straight, for good.",
+				Effects = { Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Stats = { Reputation = 8, Happiness = 4 }, Traits = { Brave = 1 }, Story = "{name} warned the museum and walked away from crime for good." } },
+		},
+	},
+	{
+		Id = "W_Con", Stages = { YOUNG, ADULT, MID }, Icon = "🖼️", Title = "The Fake Masterpiece",
+		Description = "A rich collector is desperate for a famous painting. Your crew has a very, very good fake.",
+		Once = true, Weight = 2, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Sell", Text = "Sell them the fake", Description = "They'll never know… probably.",
+				Effects = { Story = "{name} sold the fake with a perfectly straight face.",
+					Outcomes = { { Chance = 0.6, Money = 40000, Promote = 1, Stats = { Career = 4 }, Story = "The collector hung it proudly in their hallway." }, { Chance = 0.4, Arrest = true, Story = "The collector had it checked by an expert. The police knocked the next morning." } } } },
+			{ Id = "Honest", Text = "Find them a real one, honestly", Description = "A fair deal, for once.", Requires = { MinMoney = 15000 }, LockHint = "Requires $15,000",
+				Effects = { Money = 6000, Stats = { Reputation = 4, Happiness = 2 }, Story = "{name} bought a real painting and sold it on at a fair price. Being honest felt strange, and good." } },
+			{ Id = "Refuse", Text = "Refuse: it's a step too far", Description = "Lie to their face?",
+				Effects = { Stats = { Reputation = 2, Career = -3 }, Story = "{name} refused. The crew grumbled about it for weeks." } },
+		},
+	},
+	{
+		Id = "W_GoStraight", Stages = { YOUNG, ADULT, MID }, Icon = "🚪", Title = "Time to Go Straight?",
+		Description = "Your family jumps every time your phone rings. Someone you love asks the question again: \"Is this really the life you want?\"",
+		Once = true, Weight = 1.5, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Quit", Text = "Quit crime for good", Description = "Start again, honestly.",
+				Effects = { Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Stats = { Happiness = 6, Reputation = 4 }, Bond = { All = 5 }, Story = "{name} walked away from the crew for good. It was the hardest and best decision of their life." } },
+			{ Id = "OneMore", Text = "One last big job, then quit", Description = "Just one more…",
+				Effects = { Story = "{name} promised themselves: one last job.",
+					Outcomes = { { Chance = 0.5, Money = 60000, Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Story = "It went perfectly, and they really did quit." }, { Chance = 0.5, Arrest = true, Story = "It was the job that finally got them caught." } } } },
+			{ Id = "Stay", Text = "Stay in the game", Description = "This is who you are now.",
+				Effects = { Promote = 1, Stats = { Career = 3, Happiness = -3 }, Bond = { All = -4 }, Story = "{name} stayed. The money kept coming, and so did the sleepless nights." } },
+		},
+	},
+	{
+		Id = "W_SecondChance", Stages = { YOUNG, ADULT, MID, OLD }, Icon = "🛡️", Title = "A Second Chance",
+		Description = "A security company makes you an unusual offer: \"You know how thieves think. Help us stop them.\"",
+		Once = true, Weight = 2.5, Requires = { AnyFlags = { "Jailed", "Reformed" }, NotCareers = { "Criminal", "SecurityExpert" }, NotFlags = { "Retired" } },
+		Choices = {
+			{ Id = "Accept", Text = "Use your skills for good", Description = "Catch thieves instead.",
+				Effects = { Career = "SecurityExpert", Flags = { "Reformed", "Redeemed" }, Stats = { Reputation = 8, Happiness = 5, Career = 4 }, Story = "{name} became the one who stops the thieves. Their old crew was not impressed." } },
+			{ Id = "Mentor", Text = "Help young people avoid your mistakes", Description = "Tell your story in schools.",
+				Effects = { Flags = { "Reformed", "Redeemed" }, Stats = { Reputation = 10, Happiness = 6, Relationships = 4 }, Traits = { Kind = 1 }, Story = "{name} started visiting schools to talk about the choices that had cost them so much." } },
+			{ Id = "Decline", Text = "Turn it down", Description = "You'd rather forget all that.",
+				Effects = { Stats = { Career = -2 }, Story = "{name} turned the offer down." } },
+		},
+	},
+	{
+		Id = "W_OldCrew", Stages = { ADULT, MID }, Icon = "📞", Title = "The Old Crew Calls",
+		Description = "Your old crew is back in town, and they're planning something big. \"We need you,\" they say. \"Like old times.\"",
+		Once = true, Requires = { AnyFlags = { "Jailed", "Reformed" }, NotCareers = { "Criminal" }, NotFlags = { "Retired" } },
+		Choices = {
+			{ Id = "Rejoin", Text = "Go back to the old life", Description = "Like old times.",
+				Effects = { Career = "Criminal", Money = 5000, ClearFlags = { "Reformed" }, Flags = { "Criminal" }, Stats = { Reputation = -8, Happiness = -2 }, Bond = { All = -4 }, Story = "{name} went back to the crew. Some habits are hard to break." } },
+			{ Id = "No", Text = "Say no, firmly", Description = "That life is over.",
+				Effects = { Stats = { Happiness = 3, Reputation = 3 }, Flags = { "Reformed" }, Story = "{name} hung up. That life was over." } },
+			{ Id = "Police", Text = "Warn the police", Description = "Stop them before they start.",
+				Effects = { Stats = { Reputation = 8 }, Flags = { "Reformed" }, Traits = { Brave = 1 }, Story = "{name} warned the police. The crew's big plan never happened." } },
+		},
+	},
+	{
+		Id = "W_Security", Stages = { YOUNG, ADULT, MID }, Icon = "📹", Title = "A Familiar Face",
+		Description = "On a night shift, a familiar face appears on the cameras: someone from your old crew, trying the back door.",
+		Once = true, Requires = { Careers = { "SecurityExpert" } },
+		Choices = {
+			{ Id = "Stop", Text = "Stop them and call it in", Description = "It's your job now.",
+				Effects = { Promote = 1, Stats = { Reputation = 6, Career = 5, Happiness = -2 }, Story = "{name} stopped the break-in. Their old friend couldn't believe it." } },
+			{ Id = "Talk", Text = "Go out and talk to them", Description = "Give them the chance you got.",
+				Effects = { Stats = { Reputation = 3, Relationships = 4 }, Traits = { Kind = 1 }, Story = "{name} talked them out of it, and gave them the number of someone who could help." } },
+			{ Id = "Look", Text = "Look the other way", Description = "Just this once.", Mystery = true,
+				Effects = { Story = "{name} looked away from the screen.",
+					Outcomes = { { Chance = 0.6, Career = "None", Stats = { Reputation = -15, Happiness = -6 }, Story = "The company found the footage. {name} was fired on the spot." } } } },
+		},
+	},
+
 	-- ===================== CAREERS =====================
 	{
 		Id = "W_Headhunted", Stages = { YOUNG, ADULT, MID }, Icon = "📞", Title = "A Rival Comes Calling",
@@ -5816,7 +6064,7 @@ return {
 		Once = true, Weight = 2.5, Requires = { Careers = { "Teacher" } },
 		Choices = {
 			{ Id = "Extra", Text = "Tutor them after school", Description = "Unpaid, but it might change a life.",
-				Effects = { Stats = { Reputation = 6, Happiness = 5, Health = -2 }, Traits = { Kind = 1 }, Story = "{name} stayed late twice a week to help.",
+				Effects = { FreeTime = -1, Stats = { Reputation = 6, Happiness = 5, Health = -2 }, Traits = { Kind = 1 }, Story = "{name} stayed late twice a week to help.",
 					Outcomes = { { Chance = 0.6, Stats = { Happiness = 6 }, Flags = { "LifeChangingTeacher" }, Story = "Years later, that student became a doctor and thanked {name} in a speech." } } } },
 			{ Id = "Results", Text = "Focus on exam results", Description = "Numbers keep schools open.",
 				Effects = { Stats = { Career = 6 }, Story = "{name}'s class got the best results in the school.",
@@ -5882,7 +6130,7 @@ return {
 				Effects = { Story = "{name} launched their own product line.",
 					Outcomes = { { Chance = 0.45, Money = 90000, Promote = 1, Stats = { Popularity = 5 }, Story = "It sold out in minutes!" }, { Chance = 0.55, Money = -8000, Stats = { Happiness = -4 }, Story = "Boxes of unsold stock filled their garage." } } } },
 			{ Id = "Break", Text = "Take a break from posting", Description = "Your mental health matters.",
-				Effects = { Stats = { Health = 6, Happiness = 4, Popularity = -5 }, Story = "{name} took a month offline and came back refreshed." } },
+				Effects = { FreeTime = 1, Stats = { Health = 6, Happiness = 4, Popularity = -5 }, Story = "{name} took a month offline and came back refreshed." } },
 		},
 	},
 	{
@@ -5943,7 +6191,7 @@ return {
 				Effects = { Stats = { Reputation = 9, Career = -2 }, Traits = { Brave = 1 }, Story = "{name} stopped the opening. Months later, inspectors confirmed they'd prevented a disaster.",
 					Outcomes = { { Chance = 0.5, Promote = 1, Story = "They were promoted for their integrity." } } } },
 			{ Id = "Fix", Text = "Fix it yourself overnight", Description = "No one needs to know.",
-				Effects = { Stats = { Career = 5, Health = -5 }, Story = "{name} worked through the night and fixed it before dawn." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Health = -5 }, Story = "{name} worked through the night and fixed it before dawn." } },
 			{ Id = "Patent", Text = "Invent a better solution", Description = "Turn a problem into an invention.",
 				Effects = { Stats = { Intelligence = 4 }, Story = "{name} designed a brand-new solution.",
 					Outcomes = { { Chance = 0.35, Money = 120000, Stats = { Reputation = 6 }, Flags = { "Inventor" }, Story = "They patented it and companies paid to use it." } } } },
@@ -6027,7 +6275,7 @@ return {
 		Once = true, Weight = 3, Requires = { Careers = { "ProGamer" } },
 		Choices = {
 			{ Id = "Grind", Text = "Train 14 hours a day", Description = "Whatever it takes.",
-				Effects = { Stats = { Health = -6, Relationships = -3 }, Story = "{name} practised until their hands ached.",
+				Effects = { FreeTime = -1, Stats = { Health = -6, Relationships = -3 }, Story = "{name} practised until their hands ached.",
 					Outcomes = { { Chance = 0.45, Promote = 2, Money = 250000, Stats = { Popularity = 12 }, Flags = { "WorldChampion" }, Story = "They won the world championship!" } } } },
 			{ Id = "Team", Text = "Focus on teamwork and strategy", Description = "Smart beats fast.",
 				Effects = { Bond = { Friend = 6, BestFriend = 6 }, Stats = { Reputation = 5 }, Story = "{name} drilled strategy with the team.",
@@ -6172,7 +6420,7 @@ return {
 			{ Id = "Overpay", Text = "Overpay to clear it faster", Requires = { MinMoney = 10000 }, LockHint = "Requires $10,000", Description = "Less interest overall.",
 				Effects = { RepayLoan = { Kind = "Mortgage", Amount = 10000 }, Stats = { Happiness = 3 }, Traits = { Thrifty = 1 }, Story = "{name} made a big overpayment on the mortgage." } },
 			{ Id = "Sideline", Text = "Start a side job", Description = "Extra income, less free time.",
-				Effects = { Money = 6000, Stats = { Health = -3, Happiness = -2 }, Bond = { All = -2 }, Story = "{name} took on weekend work to keep up." } },
+				Effects = { FreeTime = -1, Money = 6000, Stats = { Health = -3, Happiness = -2 }, Bond = { All = -2 }, Story = "{name} took on weekend work to keep up." } },
 			{ Id = "Relax", Text = "Stick to the plan", Description = "It'll be paid off eventually.",
 				Effects = { Stats = { Happiness = 1 }, Story = "{name} kept calm and paid it off month by month." } },
 		},
@@ -6181,7 +6429,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="48">
+          <Item class="ModuleScript" referent="49">
             <Properties>
               <string name="Name">MiddleAge</string>
               <string name="Source"><![CDATA[--[[
@@ -6201,7 +6449,7 @@ return {
 			{ Id = "Sell", Text = "Sell the company", Description = "Cash out.",
 				Effects = { Career = "None", Money = 600000, Stats = { Happiness = 6, Health = 3 }, Flags = { "SoldCompany" }, Story = "{name} sold the company for $600,000." } },
 			{ Id = "Steady", Text = "Keep it steady and profitable", Description = "Slow growth, good sleep.",
-				Effects = { Money = 50000, Stats = { Happiness = 4 }, Story = "{name} kept the business steady and profitable." } },
+				Effects = { FreeTime = 1, Money = 50000, Stats = { Happiness = 4 }, Story = "{name} kept the business steady and profitable." } },
 			{ Id = "Staff", Text = "Hand shares to your staff", Requires = { MinMoney = 20000 }, LockHint = "Requires $20,000", Description = "Share the success.",
 				Effects = { Money = -20000, Stats = { Reputation = 10, Relationships = 6 }, Traits = { Kind = 1 }, Story = "{name} gave every employee a share of the company." } },
 		},
@@ -6355,7 +6603,7 @@ return {
 		Once = true, Boost = { Flags = { Leader = 3, SavedPark = 3 }, Stats = { Reputation = { Min = 60, Multiplier = 2 } } },
 		Choices = {
 			{ Id = "Run", Text = "Run for council", Description = "Campaign hard.",
-				Effects = { Stats = { Health = -2 }, Story = "{name} ran for the local council.",
+				Effects = { FreeTime = -1, Stats = { Health = -2 }, Story = "{name} ran for the local council.",
 					Outcomes = { { Chance = 0.5, Stats = { Reputation = 10, Popularity = 8 }, Flags = { "Councillor" }, Story = "They won by a landslide!" }, { Chance = 0.5, Stats = { Happiness = -4, Reputation = 3 }, Story = "They lost narrowly, but earned a lot of respect." } } } },
 			{ Id = "Volunteer", Text = "Volunteer behind the scenes", Description = "Quiet impact.",
 				Effects = { Stats = { Reputation = 5, Relationships = 4 }, Story = "{name} volunteered every weekend." } },
@@ -6423,7 +6671,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="49">
+          <Item class="ModuleScript" referent="50">
             <Properties>
               <string name="Name">Retirement</string>
               <string name="Source"><![CDATA[--[[
@@ -6439,11 +6687,11 @@ return {
 		Priority = 10, Once = true, Requires = { NotFlags = { "Retired" } },
 		Choices = {
 			{ Id = "Retire", Text = "Retire and enjoy it", Description = "Sleep in. Forever.",
-				Effects = { Retire = true, Stats = { Happiness = 8, Health = 3 }, Story = "{name} retired with a party, a card signed by everyone, and a very long lie-in." } },
+				Effects = { FreeTime = 1, Retire = true, Stats = { Happiness = 8, Health = 3 }, Story = "{name} retired with a party, a card signed by everyone, and a very long lie-in." } },
 			{ Id = "Consult", Text = "Retire, but consult part-time", Requires = { HasCareer = true }, LockHint = "Requires a career", Description = "Keep a foot in the door.",
 				Effects = { Retire = true, Money = 30000, Stats = { Happiness = 5, Reputation = 3 }, Story = "{name} retired but kept consulting a few days a month." } },
 			{ Id = "Keep", Text = "Keep working full time", Requires = { HasCareer = true }, LockHint = "Requires a career", Description = "Work keeps you young.",
-				Effects = { Stats = { Career = 5, Health = -4, Happiness = -1 }, Flags = { "WorkedOn" }, Story = "{name} kept working. Retirement could wait." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Health = -4, Happiness = -1 }, Flags = { "WorkedOn" }, Story = "{name} kept working. Retirement could wait." } },
 			{ Id = "Volunteer", Text = "Retire and volunteer", Description = "Give back.",
 				Effects = { Retire = true, Stats = { Reputation = 6, Happiness = 6 }, Traits = { Kind = 1 }, Story = "{name} retired and began volunteering at a local charity." } },
 			{ Id = "Seaside", Text = "Retire to the seaside", Description = "Fresh air and fish and chips.",
@@ -6531,7 +6779,7 @@ return {
 			{ Id = "Active", Text = "Stay active every day", Description = "Walks, swims, dancing.",
 				Effects = { Stats = { Health = 8, Happiness = 4 }, Story = "{name} walked five miles every morning, rain or shine." } },
 			{ Id = "Rest", Text = "Take it easy", Description = "You've earned rest.",
-				Effects = { Stats = { Happiness = 3, Health = -2 }, Story = "{name} took life slowly." } },
+				Effects = { FreeTime = 1, Stats = { Happiness = 3, Health = -2 }, Story = "{name} took life slowly." } },
 			{ Id = "Club", Text = "Join a seniors' sports club", Description = "Bowls and banter.",
 				Effects = { Stats = { Health = 5, Relationships = 5 }, Story = "{name} joined the local bowls club and made a dozen new friends." } },
 			{ Id = "Ignore", Text = "Ignore the doctor", Description = "You know your body.",
@@ -6586,7 +6834,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="50">
+          <Item class="ModuleScript" referent="51">
             <Properties>
               <string name="Name">Teen</string>
               <string name="Source"><![CDATA[--[[
@@ -6621,14 +6869,14 @@ return {
 		Once = true,
 		Choices = {
 			{ Id = "Hard", Text = "Study every day", Description = "Flashcards, past papers, early nights.",
-				Effects = { Stats = { Intelligence = 8, Happiness = -3, Relationships = -1 }, Traits = { Studious = 1 }, Flags = { "GoodGrades" }, Story = "{name} studied relentlessly and aced the exams." } },
+				Effects = { FreeTime = -1, Stats = { Intelligence = 8, Happiness = -3, Relationships = -1 }, Traits = { Studious = 1 }, Flags = { "GoodGrades" }, Story = "{name} studied relentlessly and aced the exams." } },
 			{ Id = "Balance", Text = "Study, but keep a balance", Description = "Work hard, rest well.",
 				Effects = { Stats = { Intelligence = 5, Happiness = 2, Health = 2 }, Story = "{name} found a rhythm of study and rest, and did well." } },
 			{ Id = "Cram", Text = "Cram the night before", Description = "Works for some people…",
 				Effects = { Stats = { Health = -3, Happiness = 2 }, Story = "{name} stayed up all night cramming.",
 					Outcomes = { { Chance = 0.45, Stats = { Intelligence = 4 }, Flags = { "GoodGrades" }, Story = "Somehow, it worked!" }, { Chance = 0.55, Stats = { Intelligence = -3, Happiness = -4 }, Flags = { "PoorGrades" }, Story = "Their mind went blank in the exam hall." } } } },
 			{ Id = "Beach", Text = "Go to the beach", Description = "You can't revise in the sun.",
-				Effects = { Stats = { Happiness = 6, Relationships = 4, Intelligence = -5 }, Flags = { "PoorGrades" }, Story = "{name} had the best weekend of the year, and the worst results." } },
+				Effects = { FreeTime = 1, Stats = { Happiness = 6, Relationships = 4, Intelligence = -5 }, Flags = { "PoorGrades" }, Story = "{name} had the best weekend of the year, and the worst results." } },
 			{ Id = "Cheat", Text = "Write answers on your arm", Description = "What could go wrong?",
 				Effects = { Stats = {}, Story = "{name} hid notes up their sleeve.",
 					Outcomes = { { Chance = 0.5, Stats = { Reputation = -12, Happiness = -6 }, Flags = { "Cheater", "PoorGrades" }, Story = "An examiner spotted it. Disqualified, and the whole school knew by lunch." }, { Chance = 0.5, Stats = { Intelligence = 1, Reputation = -2 }, Flags = { "Cheater" }, Story = "They got away with it, but felt uneasy for weeks." } } } },
@@ -6640,9 +6888,9 @@ return {
 		Once = true, Requires = { MinAge = 14 },
 		Choices = {
 			{ Id = "Cafe", Text = "Apply at the café", Description = "Steady pay, early Saturdays.",
-				Effects = { Money = 400, Stats = { Happiness = -1, Reputation = 3 }, Traits = { Ambitious = 1 }, Flags = { "PartTimeJob" }, Story = "{name} got the café job and learned to make a mean hot chocolate." } },
+				Effects = { FreeTime = -1, Money = 400, Stats = { Happiness = -1, Reputation = 3 }, Traits = { Ambitious = 1 }, Flags = { "PartTimeJob" }, Story = "{name} got the café job and learned to make a mean hot chocolate." } },
 			{ Id = "Babysit", Text = "Babysit for neighbours", Description = "Good money if the kids behave.",
-				Effects = { Money = 300, Stats = { Relationships = 3, Reputation = 3 }, Traits = { Kind = 1 }, Flags = { "PartTimeJob" }, Story = "{name} became the most trusted babysitter on the street." } },
+				Effects = { FreeTime = -1, Money = 300, Stats = { Relationships = 3, Reputation = 3 }, Traits = { Kind = 1 }, Flags = { "PartTimeJob" }, Story = "{name} became the most trusted babysitter on the street." } },
 			{ Id = "Online", Text = "Sell things online", Description = "Flip old stuff for profit.",
 				Requires = { AnyFlags = { "YoungEntrepreneur", "Saver" } }, LockHint = "Requires an early head for business",
 				Effects = { Money = 1200, Stats = { Intelligence = 3 }, Traits = { Ambitious = 1 }, Flags = { "TeenHustler", "PartTimeJob" }, Story = "{name} turned car-boot finds into a thriving online shop." } },
@@ -6702,7 +6950,7 @@ return {
 				Effects = { Stats = { Health = 6, Popularity = 4 }, Story = "{name} trained hard for the county trials.",
 					Outcomes = { { Chance = 0.5, Stats = { Happiness = 6 }, Flags = { "Scouted" }, Story = "They were selected, and a pro academy took notice." } } } },
 			{ Id = "Hobby", Text = "Keep it as a hobby", Description = "No pressure, just fun.",
-				Effects = { Stats = { Happiness = 4, Health = 1 }, Story = "{name} kept their talent as something just for fun." } },
+				Effects = { FreeTime = 1, Stats = { Happiness = 4, Health = 1 }, Story = "{name} kept their talent as something just for fun." } },
 		},
 	},
 	{
@@ -6715,7 +6963,7 @@ return {
 			{ Id = "Channel", Text = "Start a channel", Description = "Post a few videos a week.",
 				Effects = { Stats = { Popularity = 5, Happiness = 3, Intelligence = -1 }, Flags = { "ChannelStarted" }, Story = "{name} started a channel and posted their first video." } },
 			{ Id = "Daily", Text = "Post every single day", Description = "All in.",
-				Effects = { Stats = { Popularity = 6, Health = -3, Intelligence = -3 }, Flags = { "ChannelStarted" }, Story = "{name} posted every day without fail.",
+				Effects = { FreeTime = -1, Stats = { Popularity = 6, Health = -3, Intelligence = -3 }, Flags = { "ChannelStarted" }, Story = "{name} posted every day without fail.",
 					Outcomes = { { Chance = 0.3, Stats = { Popularity = 8 }, Flags = { "TeenFamous" }, Story = "Their follower count hit 100,000." } } } },
 			{ Id = "Private", Text = "Keep your accounts private", Description = "Only real friends.",
 				Effects = { Stats = { Relationships = 3, Happiness = 2 }, Story = "{name} kept their online life small and private." } },
@@ -6730,7 +6978,7 @@ return {
 		Requires = { AnyFlags = { "Rebellious", "WasBully", "LegendaryParty", "Cheater" } },
 		Choices = {
 			{ Id = "Join", Text = "Join them", Description = "Easy money.",
-				Effects = { Money = 500, Stats = { Popularity = 3 }, Traits = { Rebellious = 1 }, Story = "{name} joined the scheme.",
+				Effects = { Money = 500, Stats = { Popularity = 3 }, Traits = { Rebellious = 1 }, Flags = { "Schemer" }, Story = "{name} joined the scheme.",
 					Outcomes = { { Chance = 0.45, Money = -500, Stats = { Reputation = -15, Relationships = -6, Happiness = -6 }, Flags = { "Record" }, Story = "They were caught. It went on their record." } } } },
 			{ Id = "Talk", Text = "Talk them out of it", Description = "Not worth it.",
 				Effects = { Stats = { Reputation = 5, Popularity = -2 }, Traits = { Brave = 1 }, Story = "{name} talked the group out of the whole thing." } },
@@ -6771,7 +7019,7 @@ return {
 			{ Id = "Sport", Text = "Sport and PE", Description = "Train like a pro.",
 				Effects = { Stats = { Health = 6, Happiness = 2 }, Flags = { "SportsStudies" }, Story = "{name} chose sport-focused subjects." } },
 			{ Id = "Easy", Text = "Whatever looks easiest", Description = "Less work, more fun.",
-				Effects = { Stats = { Happiness = 4, Intelligence = -3 }, Story = "{name} picked the easiest subjects they could find." } },
+				Effects = { FreeTime = 1, Stats = { Happiness = 4, Intelligence = -3 }, Story = "{name} picked the easiest subjects they could find." } },
 		},
 	},
 	{
@@ -6841,7 +7089,7 @@ return {
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="51">
+          <Item class="ModuleScript" referent="52">
             <Properties>
               <string name="Name">YoungAdult</string>
               <string name="Source"><![CDATA[--[[
@@ -6891,13 +7139,13 @@ return {
 		Once = true, Weight = 3, Requires = { Flags = { "AtUni" } },
 		Choices = {
 			{ Id = "Study", Text = "Aim for top marks", Description = "Library till closing.",
-				Effects = { Stats = { Intelligence = 8, Happiness = -2 }, Traits = { Studious = 1 }, Flags = { "FirstClass" }, Story = "{name} practically lived in the library." } },
+				Effects = { FreeTime = -1, Stats = { Intelligence = 8, Happiness = -2 }, Traits = { Studious = 1 }, Flags = { "FirstClass" }, Story = "{name} practically lived in the library." } },
 			{ Id = "Societies", Text = "Join every society", Description = "Debate, drama, climbing…",
 				Effects = { Stats = { Popularity = 6, Relationships = 6, Intelligence = 2 }, Traits = { Social = 1 }, Flags = { "Leader" }, Story = "{name} joined six societies and ended up running two." } },
 			{ Id = "Party", Text = "Live the student party life", Description = "Sleep is for graduates.",
 				Effects = { Stats = { Happiness = 6, Popularity = 5, Intelligence = -4, Health = -3 }, Story = "{name} became famous for their parties." } },
 			{ Id = "Work", Text = "Work part-time to avoid debt", Description = "Tired, but debt-free.",
-				Effects = { Money = 3000, Stats = { Happiness = -2, Career = 3 }, Traits = { Thrifty = 1 }, Story = "{name} worked nights to pay their way through university." } },
+				Effects = { FreeTime = -1, Money = 3000, Stats = { Happiness = -2, Career = 3 }, Traits = { Thrifty = 1 }, Story = "{name} worked nights to pay their way through university." } },
 			{ Id = "Drop", Text = "Drop out", Description = "University isn't for you.",
 				Effects = { Stats = { Happiness = 2, Reputation = -3 }, ClearFlags = { "AtUni" }, Flags = { "DropOut" }, Story = "{name} dropped out of university." } },
 		},
@@ -6923,7 +7171,7 @@ return {
 		Priority = 6, Once = true, Requires = { MinEducation = "University", NotFlags = { "CareerChosen" }, MinAge = 21 },
 		Choices = {
 			{ Id = "Doctor", Text = "Train as a doctor", Requires = { MinStats = { Intelligence = 64 }, AnyFlags = { "MedicalInterest", "STEM", "Honours" } }, LockHint = "Requires Intelligence 64+ and a science or medical interest", Description = "Long hours, saving lives.",
-				Effects = { Career = "Doctor", Stats = { Reputation = 6, Career = 6, Happiness = -1 }, Flags = { "CareerChosen" }, Story = "{name} began training as a doctor." } },
+				Effects = { FreeTime = -1, Career = "Doctor", Stats = { Reputation = 6, Career = 6, Happiness = -1 }, Flags = { "CareerChosen" }, Story = "{name} began training as a doctor." } },
 			{ Id = "Lawyer", Text = "Join a law firm", Requires = { MinStats = { Intelligence = 56 } }, LockHint = "Requires Intelligence 56+", Description = "Suits, cases, big money.",
 				Effects = { Career = "Lawyer", Stats = { Career = 6, Reputation = 3 }, Flags = { "CareerChosen" }, Story = "{name} joined a city law firm as a junior lawyer." } },
 			{ Id = "Engineer", Text = "Become an engineer", Requires = { AnyFlags = { "STEM", "TechTalent", "AppBuilder" } }, LockHint = "Requires a science or tech background", Description = "Build the future.",
@@ -7102,6 +7350,21 @@ return {
 		},
 	},
 	{
+		Id = "Y_TheCrew", Stage = 3, Icon = "🕶️", Title = "An Offer You Should Refuse",
+		Description = "An old acquaintance pulls up in a car you could never afford. \"Join my crew,\" they grin. \"No boss, no rules, easy money.\" You know exactly what kind of crew it is.",
+		Once = true, Weight = 1.5,
+		Requires = { AnyFlags = { "Schemer", "Record", "Rebellious", "WasBully", "Cheater", "LegendaryParty" }, NotCareers = { "PoliceOfficer", "Lawyer" } },
+		Boost = { Flags = { Schemer = 3, Record = 2 } },
+		Choices = {
+			{ Id = "Join", Text = "Join the crew", Description = "Fast money, big risks.",
+				Effects = { Career = "Criminal", Money = 3000, Stats = { Happiness = 3, Reputation = -6 }, Flags = { "Criminal" }, Story = "{name} joined the crew. The money came fast, and so did the worrying." } },
+			{ Id = "Refuse", Text = "Say no and walk away", Description = "Not worth it.",
+				Effects = { Stats = { Reputation = 3, Happiness = 1 }, Traits = { Brave = 1 }, Story = "{name} said no. Their old acquaintance shrugged and drove off." } },
+			{ Id = "Report", Text = "Tip off the police", Description = "Someone has to.",
+				Effects = { Stats = { Reputation = 7, Popularity = -3 }, Traits = { Kind = 1 }, Story = "{name} made an anonymous call. A month later, the whole crew was arrested." } },
+		},
+	},
+	{
 		Id = "Y_PastCatchesUp", Stage = 3, Icon = "📂", Title = "Your Past Catches Up",
 		Description = "A job application asks about your past. Someone from back then has also been talking about you online.",
 		Once = true, Weight = 2, Requires = { AnyFlags = { "Record", "Cheater", "WasBully" } },
@@ -7120,7 +7383,7 @@ return {
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="52">
+        <Item class="ModuleScript" referent="53">
           <Properties>
             <string name="Name">Twists</string>
             <string name="Source"><![CDATA[--[[
@@ -7180,11 +7443,11 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="53">
+      <Item class="Folder" referent="54">
         <Properties>
           <string name="Name">Lib</string>
         </Properties>
-        <Item class="ModuleScript" referent="54">
+        <Item class="ModuleScript" referent="55">
           <Properties>
             <string name="Name">Actions</string>
             <string name="Source"><![CDATA[--[[
@@ -7194,7 +7457,7 @@ return {
 	and returns ok, result | reason. LifeService wraps them in remotes and
 	DataService.Update.
 
-	People and world actions (limited to People.ActionsPerTurn per decision):
+	People and world actions (limited per decision by free time: People.FreeTime):
 	  Interact(personId, "Time" | "Gift" | "Talk")
 	  Meet("Friend" | "Love")
 	  World(spotId, { OwnHome = bool })   -- Lifeville spots (Data/WorldSpots);
@@ -7221,12 +7484,7 @@ local Actions = {}
 Actions.MinFinanceAge = 18
 Actions.MinLoveAge = 18
 
-function Actions.ActionsLeft(life): number
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
-end
+Actions.ActionsLeft = People.ActionsLeft
 
 local function useAction(life)
 	if life.ActionTurn ~= #life.Decisions then
@@ -7479,7 +7737,7 @@ return Actions
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">CoinRewards</string>
             <string name="Source"><![CDATA[--[[
@@ -7526,7 +7784,7 @@ return CoinRewards
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="56">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">Conditions</string>
             <string name="Source"><![CDATA[--[[
@@ -7770,7 +8028,7 @@ return Conditions
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">Consequences</string>
             <string name="Source"><![CDATA[--[[
@@ -7790,6 +8048,8 @@ return Conditions
 		Career       = "Doctor" | "None", -- start a new career at level 1 (or lose your job)
 		Promote      = 1,               -- move up career levels
 		Retire       = true,            -- stop working; pension from PeakSalary
+		Arrest       = true,            -- caught: see Consequences.Arrest
+		FreeTime     = -1 | 1,          -- a choice only: less/more free time next turn (People.FreeTime)
 		Education    = "University",    -- raised only if higher than current
 		Partner      = true | false,    Married = true | false,   -- creates/ends named people
 		Children     = 1,               Friends = 2,
@@ -7972,6 +8232,39 @@ function Consequences.Promote(life, levels: number, summary)
 	return true
 end
 
+Consequences.ConfiscateShare = 0.6 -- of the money, when a criminal is caught
+
+--[[
+	Caught. The job ends, most of the money is confiscated, the years in
+	prison cost reputation, happiness and closeness, and it goes on the
+	record (flags Record + Jailed; a second time, JailedTwice). Used by the
+	Arrest effect and by the yearly arrest risk of crime careers (Lib/Yearly).
+]]
+function Consequences.Arrest(life, summary)
+	local career = life.Career
+	if career.Id ~= "None" and Careers.Info[career.Id] then
+		table.insert(summary.LifeChanges, "🚓 Arrested! No more " .. Careers.TitleAt(career.Id, career.Level))
+	else
+		table.insert(summary.LifeChanges, "🚓 Arrested!")
+	end
+	life.Career = { Id = "None", Level = 0, YearsInRole = 0 }
+	for _, flag in ipairs({ "Record", if life.Flags.Jailed then "JailedTwice" else "Jailed" }) do
+		if not life.Flags[flag] then
+			life.Flags[flag] = true
+			table.insert(summary.FlagsAdded, flag)
+		end
+	end
+	life.Flags.Criminal = nil
+	changeMoney(life, -life.Money * Consequences.ConfiscateShare, summary)
+	addStats(life, { Reputation = -18, Happiness = -10, Relationships = -5, Career = -10 }, summary, false)
+	for _, person in ipairs(life.People) do
+		if person.Role ~= "Ex" then
+			People.ChangeBond(person, -5)
+		end
+	end
+	table.insert(summary.LifeChanges, "⛓️ Spent time in prison")
+end
+
 -- Applies one Effects-shaped table (base effects or a single outcome).
 local function applyBlock(life, block, summary)
 	if block.Stats then
@@ -8018,6 +8311,9 @@ local function applyBlock(life, block, summary)
 			end
 			life.Career = { Id = "None", Level = 0, YearsInRole = 0 }
 		end
+	end
+	if block.Arrest == true then
+		Consequences.Arrest(life, summary)
 	end
 	if type(block.Career) == "string" then
 		setCareer(life, block.Career, summary)
@@ -8249,7 +8545,8 @@ end
 
 --[[
 	Consequence preview for the decision cards: direction + size of each base
-	stat effect, never exact numbers, and never what chance Outcomes do.
+	stat effect, never exact numbers, and never what chance Outcomes do
+	(except that one could get you arrested: that is always said plainly).
 	Returns { { Stat, Dir = 1|-1, Size = 1..3 } ... }, moneyDir, risky, tags
 	`tags` are short hints for big life changes ("💼 New career", "🏠 Home").
 ]]
@@ -8305,6 +8602,17 @@ function Consequences.Preview(effects)
 	if effects.Retire then
 		table.insert(tags, "🏖️ Retire")
 	end
+	if type(effects.FreeTime) == "number" and effects.FreeTime ~= 0 then
+		table.insert(tags, if effects.FreeTime < 0 then "⏳ Less free time" else "🌴 More free time")
+	end
+	-- Say so plainly when a choice could get you arrested.
+	local arrestRisk = effects.Arrest == true
+	for _, outcome in ipairs(effects.Outcomes or {}) do
+		arrestRisk = arrestRisk or outcome.Arrest == true
+	end
+	if arrestRisk then
+		table.insert(tags, "🚓 Risk of arrest")
+	end
 	if type(effects.Loan) == "table" then
 		table.insert(tags, "🏦 Loan " .. Format.Money(effects.Loan.Amount))
 	end
@@ -8334,7 +8642,7 @@ return Consequences
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="58">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">DataErasure</string>
             <string name="Source"><![CDATA[--[[
@@ -8411,7 +8719,7 @@ return DataErasure
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">Lifetime</string>
             <string name="Source"><![CDATA[--[[
@@ -8446,7 +8754,7 @@ return Lifetime
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">MockDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8563,7 +8871,7 @@ return MockDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">MockOrderedDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8624,7 +8932,7 @@ return MockOrderedDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">RandomEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -8699,7 +9007,7 @@ return RandomEvents
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">RequestGuard</string>
             <string name="Source"><![CDATA[--[[
@@ -8775,7 +9083,7 @@ return RequestGuard
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">Reveal</string>
             <string name="Source"><![CDATA[--[[
@@ -8859,6 +9167,7 @@ Reveal.AchievementFlags = {
 	Grandparent = "👶 Became a grandparent",
 	ViralSenior = "📱 Became the internet's favourite grandparent",
 	Prodigy = "🎹 Was a child prodigy",
+	Reformed = "🕊️ Turned their life around",
 }
 
 local function round(n: number): number
@@ -9129,6 +9438,56 @@ function Reveal.Final(life, nextId: number)
 end
 
 -- ===== Shareable card for comparisons =====
+-- How this life got where it is, for friends comparing futures: its biggest
+-- choices so far (in life order), strongest traits and achievements.
+local function storySoFar(life)
+	local decisions = {}
+	for _, d in ipairs(life.Decisions) do
+		if type(d.X) == "string" and d.X ~= "" then
+			table.insert(decisions, d)
+		end
+	end
+	table.sort(decisions, function(a, b)
+		return (a.I or 0) > (b.I or 0)
+	end)
+	local choices = {}
+	for i = 1, math.min(3, #decisions) do
+		local d = decisions[i]
+		table.insert(choices, { Age = d.Age, Title = d.T or "", Choice = d.X })
+	end
+	table.sort(choices, function(a, b)
+		return a.Age < b.Age
+	end)
+	local traitList = {}
+	for id, strength in pairs(life.Traits) do
+		if Traits.Info[id] then
+			table.insert(traitList, { Id = id, Strength = strength })
+		end
+	end
+	table.sort(traitList, function(a, b)
+		if a.Strength ~= b.Strength then
+			return a.Strength > b.Strength
+		end
+		return a.Id < b.Id
+	end)
+	local traits = {}
+	for i = 1, math.min(3, #traitList) do
+		local info = Traits.Info[traitList[i].Id]
+		table.insert(traits, info.Icon .. " " .. info.DisplayName)
+	end
+	local achievements = {}
+	if (Careers.EducationRank[life.Education] or 0) >= 2 then
+		table.insert(achievements, "🎓 Earned a " .. Careers.EducationNames[life.Education])
+	end
+	for flagId, text in pairs(Reveal.AchievementFlags) do
+		if life.Flags[flagId] then
+			table.insert(achievements, text)
+		end
+	end
+	table.sort(achievements)
+	return choices, traits, achievements
+end
+
 function Reveal.Card(life, includeStats: boolean)
 	local predictions = Futures.Predict(life)
 	local headline = Futures.Headline(predictions)
@@ -9144,6 +9503,7 @@ function Reveal.Card(life, includeStats: boolean)
 		Married = life.Relationships.Married,
 		Children = life.Relationships.Children,
 	}
+	card.KeyChoices, card.Traits, card.Achievements = storySoFar(life)
 	if includeStats then
 		card.Stats = {}
 		for _, statName in ipairs(StatDefinitions.Order) do
@@ -9169,7 +9529,7 @@ return Reveal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">ScenarioPicker</string>
             <string name="Source"><![CDATA[--[[
@@ -9282,7 +9642,7 @@ return ScenarioPicker
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">SessionLock</string>
             <string name="Source"><![CDATA[--[[
@@ -9394,7 +9754,7 @@ return SessionLock
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="67">
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">TradeLedger</string>
             <string name="Source"><![CDATA[--[[
@@ -9467,7 +9827,7 @@ return TradeLedger
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">TravelCheck</string>
             <string name="Source"><![CDATA[--[[
@@ -9518,7 +9878,7 @@ return TravelCheck
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="70">
           <Properties>
             <string name="Name">Validate</string>
             <string name="Source"><![CDATA[--[[
@@ -9610,7 +9970,7 @@ return Validate
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="70">
+        <Item class="ModuleScript" referent="71">
           <Properties>
             <string name="Name">Yearly</string>
             <string name="Source"><![CDATA[--[[
@@ -9620,7 +9980,8 @@ return Validate
 	    unemployment, children under 18, loan repayments)
 	  • investments: a market return (usually +, sometimes a crash)
 	  • career: years in role; strong performers may be promoted automatically
-	    (more likely with a Career focus)
+	    (more likely with a Career focus); a crime career may end in an arrest
+	    (Careers.ArrestChance)
 	  • lifestyle focus: small stat changes each year (Shared/Data/Lifestyle)
 	  • people: bonds fade unless maintained; close bonds lift Happiness and
 	    pull the Relationships stat toward them; loneliness hurts; a very weak
@@ -9753,6 +10114,11 @@ function Yearly.Advance(life, startAge: number, years: number, rng, summary)
 		investment += growInvestments(life, rng, summary)
 
 		local career = life.Career
+		local arrestChance = Careers.ArrestChance(career.Id, career.Level, life.Stats.Intelligence)
+		if arrestChance > 0 and rng:NextNumber() < arrestChance then
+			Consequences.Arrest(life, summary)
+			career = life.Career
+		end
 		if career.Id ~= "None" then
 			career.YearsInRole += 1
 			if career.YearsInRole >= Yearly.AutoPromoteYears and career.Level < Careers.MaxLevel and life.Stats.Career >= Yearly.AutoPromoteMinCareer then
@@ -9797,7 +10163,7 @@ return Yearly
           </Properties>
         </Item>
       </Item>
-      <Item class="Script" referent="71">
+      <Item class="Script" referent="72">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -9858,11 +10224,11 @@ print(("[Server] CHOOSE YOUR LIFE started with %d services"):format(#services))
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="72">
+      <Item class="Folder" referent="73">
         <Properties>
           <string name="Name">Services</string>
         </Properties>
-        <Item class="ModuleScript" referent="73">
+        <Item class="ModuleScript" referent="74">
           <Properties>
             <string name="Name">ChallengeService</string>
             <string name="Source"><![CDATA[--[[
@@ -9997,7 +10363,7 @@ return ChallengeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="74">
+        <Item class="ModuleScript" referent="75">
           <Properties>
             <string name="Name">CityEventService</string>
             <string name="Source"><![CDATA[--[[
@@ -10209,7 +10575,7 @@ return CityEventService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="75">
+        <Item class="ModuleScript" referent="76">
           <Properties>
             <string name="Name">CollectibleService</string>
             <string name="Source"><![CDATA[--[[
@@ -10309,7 +10675,7 @@ return CollectibleService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="76">
+        <Item class="ModuleScript" referent="77">
           <Properties>
             <string name="Name">CosmeticsService</string>
             <string name="Source"><![CDATA[--[[
@@ -10447,7 +10813,7 @@ return CosmeticsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="77">
+        <Item class="ModuleScript" referent="78">
           <Properties>
             <string name="Name">DailyService</string>
             <string name="Source"><![CDATA[--[[
@@ -10518,7 +10884,7 @@ return DailyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="78">
+        <Item class="ModuleScript" referent="79">
           <Properties>
             <string name="Name">DataService</string>
             <string name="Source"><![CDATA[--[[
@@ -11164,7 +11530,7 @@ return DataService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="79">
+        <Item class="ModuleScript" referent="80">
           <Properties>
             <string name="Name">LeaderboardService</string>
             <string name="Source"><![CDATA[--[[
@@ -11540,7 +11906,7 @@ return LeaderboardService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="80">
+        <Item class="ModuleScript" referent="81">
           <Properties>
             <string name="Name">LifeService</string>
             <string name="Source"><![CDATA[--[[
@@ -11875,6 +12241,9 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 			I = math.floor(impact * 10 + 0.5) / 10,
 			G = math.floor(goodness * 10 + 0.5) / 10,
 		})
+		-- Free time for the turn after this decision (People.FreeTime).
+		local freeTime = choice.Effects and choice.Effects.FreeTime
+		l.FreeTime = if type(freeTime) == "number" and freeTime ~= 0 then { Turn = #l.Decisions, Delta = freeTime, Why = choice.Text } else nil
 		l.Seen[scenarioId] = true
 		l.CurrentScenario = false
 		l.ScenarioIndex += 1
@@ -12118,7 +12487,7 @@ return LifeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="81">
+        <Item class="ModuleScript" referent="82">
           <Properties>
             <string name="Name">NPCService</string>
             <string name="Source"><![CDATA[--[[
@@ -12558,7 +12927,7 @@ return NPCService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="82">
+        <Item class="ModuleScript" referent="83">
           <Properties>
             <string name="Name">PartyService</string>
             <string name="Source"><![CDATA[--[[
@@ -12596,6 +12965,12 @@ return NPCService
 	predicted futures, then a "most likely to…" board. Privacy settings
 	still apply; circle members count as friends.
 
+	Friends' reveal moments (FriendMoment, S->C): when someone in a circle
+	finishes a life stage or a whole life, the others are offered that moment
+	to watch: the stage's predicted futures (and any twist), or the life's
+	ending. "Life Reveals" privacy covers a stage, "Life history" an ending,
+	and "My life stats" the money and happiness in it.
+
 	JoinFriendServer(placeId, jobId): teleport to a friend's server of this
 	experience (the client finds friends with Player:GetFriendsOnline).
 ]]
@@ -12624,8 +12999,10 @@ local Lifetime = require(Server.Lib.Lifetime)
 local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
+local LifeService = require(script.Parent.LifeService)
 local RevealService = require(script.Parent.RevealService)
 local SettingsService = require(script.Parent.SettingsService)
+local Reveal = require(Server.Lib.Reveal)
 
 local PartyService = {}
 PartyService.Priority = 36
@@ -13308,6 +13685,76 @@ function PartyService.StartReveal(player: Player)
 	return true
 end
 
+-- ===== Friends' reveal moments =====
+-- What `viewer` may see of `player`'s moment, or nil if their privacy
+-- settings keep it to themselves.
+local function momentFor(viewer: Player, player: Player, kind: string, life, stageId: number?)
+	local relation = RevealService.Relation(viewer, player)
+	local data = DataService.Get(player)
+	if not data then
+		return nil
+	end
+	local moment = {
+		Kind = kind,
+		UserId = player.UserId,
+		DisplayName = displayName(player),
+		LifeName = life.Name,
+		Age = life.Age,
+		Style = Style.Public(data.Inventory.Equipped),
+		Glyphs = Style.Of(data.Inventory.Equipped).RevealGlyphs, -- their reveal effect plays in their moment
+	}
+	if kind == "Stage" then
+		if not SettingsService.CanView(player, "ShareReveals", relation) then
+			return nil
+		end
+		local record = life.Reveals[#life.Reveals]
+		local predictions = record and record.Predictions or Futures.Predict(life) -- what they were shown
+		moment.StageName = LifeStages.Get(stageId or 1).DisplayName
+		moment.Predictions = table.clone(predictions)
+		local twist = record and record.Twist and Reveal.TwistById[record.Twist]
+		if twist then
+			moment.Twist = { Icon = twist.Icon, Title = twist.Title }
+		end
+	else
+		if not SettingsService.CanView(player, "ShareHistory", relation) then
+			return nil
+		end
+		local entry = data.LifeHistory[#data.LifeHistory]
+		if not entry or entry.Id ~= life.HistoryId then
+			return nil
+		end
+		moment.Ending = { Icon = entry.Ending.Icon, Title = entry.Ending.Title, Line = entry.Ending.Line }
+		moment.Career = entry.Career
+		moment.CameTrue = table.clone(entry.CameTrue or {})
+		if SettingsService.CanView(player, "ShareStats", relation) then
+			moment.NetWorth = entry.NetWorth
+			moment.Happiness = entry.Stats and entry.Stats.Happiness
+		end
+	end
+	return moment
+end
+
+function PartyService.ShareMoment(player: Player, kind: string, stageId: number?)
+	local party = partyOf[player]
+	local life = DataService.GetActiveLife(player)
+	if not party or not life then
+		return 0
+	end
+	local sent = 0
+	for _, viewer in ipairs(party.Members) do
+		if viewer ~= player then
+			local ok, moment = pcall(momentFor, viewer, player, kind, life, stageId)
+			if not ok then
+				warn("[PartyService] couldn't share a moment: " .. tostring(moment))
+			elseif moment then
+				Net.Fire("FriendMoment", viewer, moment)
+				sent += 1
+			end
+		end
+	end
+	return sent
+end
+
 -- ===== Joining friends in other servers =====
 -- For tests: let everyone take part in group events and reveals again straight away.
 function PartyService._clearCooldowns()
@@ -13356,6 +13803,14 @@ function PartyService.Start()
 	Net.Handle("PartyVote", PartyService.Vote)
 	Net.Handle("PartyStartReveal", PartyService.StartReveal)
 	Net.Handle("JoinFriendServer", PartyService.JoinFriendServer)
+	LifeService.StageCompleted:Connect(function(player, stageId, life)
+		if not life.Completed then -- the last stage ends the life: that moment is the ending
+			PartyService.ShareMoment(player, "Stage", stageId)
+		end
+	end)
+	LifeService.LifeCompleted:Connect(function(player)
+		PartyService.ShareMoment(player, "Final")
+	end)
 	Net.Handle("GetPartyState", function(player)
 		local party = partyOf[player]
 		return true, if party then PartyService.State(party, player) else false
@@ -13382,7 +13837,7 @@ return PartyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="83">
+        <Item class="ModuleScript" referent="84">
           <Properties>
             <string name="Name">PlotService</string>
             <string name="Source"><![CDATA[--[[
@@ -13580,7 +14035,7 @@ return PlotService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="84">
+        <Item class="ModuleScript" referent="85">
           <Properties>
             <string name="Name">ProfileService</string>
             <string name="Source"><![CDATA[--[[
@@ -13713,7 +14168,7 @@ return ProfileService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="85">
+        <Item class="ModuleScript" referent="86">
           <Properties>
             <string name="Name">ProgressService</string>
             <string name="Source"><![CDATA[--[[
@@ -13919,7 +14374,7 @@ return ProgressService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="86">
+        <Item class="ModuleScript" referent="87">
           <Properties>
             <string name="Name">RevealService</string>
             <string name="Source"><![CDATA[--[[
@@ -14058,7 +14513,7 @@ return RevealService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="87">
+        <Item class="ModuleScript" referent="88">
           <Properties>
             <string name="Name">SettingsService</string>
             <string name="Source"><![CDATA[--[[
@@ -14148,7 +14603,7 @@ return SettingsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="88">
+        <Item class="ModuleScript" referent="89">
           <Properties>
             <string name="Name">ShopService</string>
             <string name="Source"><![CDATA[--[[
@@ -14282,7 +14737,7 @@ return ShopService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="89">
+        <Item class="ModuleScript" referent="90">
           <Properties>
             <string name="Name">StatService</string>
             <string name="Source"><![CDATA[--[[
@@ -14350,7 +14805,7 @@ return StatService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="90">
+        <Item class="ModuleScript" referent="91">
           <Properties>
             <string name="Name">StoreService</string>
             <string name="Source"><![CDATA[--[[
@@ -14611,7 +15066,7 @@ return StoreService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="91">
+        <Item class="ModuleScript" referent="92">
           <Properties>
             <string name="Name">TradeService</string>
             <string name="Source"><![CDATA[--[[
@@ -15265,7 +15720,7 @@ return TradeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="92">
+        <Item class="ModuleScript" referent="93">
           <Properties>
             <string name="Name">WorldService</string>
             <string name="Source"><![CDATA[--[[
@@ -15578,11 +16033,11 @@ return WorldService
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="93">
+      <Item class="Folder" referent="94">
         <Properties>
           <string name="Name">World</string>
         </Properties>
-        <Item class="ModuleScript" referent="94">
+        <Item class="ModuleScript" referent="95">
           <Properties>
             <string name="Name">Builder</string>
             <string name="Source"><![CDATA[--[[
@@ -16187,11 +16642,11 @@ return B
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="95">
+        <Item class="Folder" referent="96">
           <Properties>
             <string name="Name">Districts</string>
           </Properties>
-          <Item class="ModuleScript" referent="96">
+          <Item class="ModuleScript" referent="97">
             <Properties>
               <string name="Name">CareerRow</string>
               <string name="Source"><![CDATA[--[[
@@ -16322,7 +16777,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="97">
+          <Item class="ModuleScript" referent="98">
             <Properties>
               <string name="Name">Downtown</string>
               <string name="Source"><![CDATA[--[[
@@ -16461,7 +16916,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="98">
+          <Item class="ModuleScript" referent="99">
             <Properties>
               <string name="Name">Harbour</string>
               <string name="Source"><![CDATA[--[[
@@ -16582,7 +17037,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="99">
+          <Item class="ModuleScript" referent="100">
             <Properties>
               <string name="Name">Hospital</string>
               <string name="Source"><![CDATA[--[[
@@ -16650,7 +17105,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="100">
+          <Item class="ModuleScript" referent="101">
             <Properties>
               <string name="Name">Park</string>
               <string name="Source"><![CDATA[--[[
@@ -16770,7 +17225,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="101">
+          <Item class="ModuleScript" referent="102">
             <Properties>
               <string name="Name">Plaza</string>
               <string name="Source"><![CDATA[--[[
@@ -16857,7 +17312,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="102">
+          <Item class="ModuleScript" referent="103">
             <Properties>
               <string name="Name">Residential</string>
               <string name="Source"><![CDATA[--[[
@@ -16934,7 +17389,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="103">
+          <Item class="ModuleScript" referent="104">
             <Properties>
               <string name="Name">School</string>
               <string name="Source"><![CDATA[--[[
@@ -17030,7 +17485,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="104">
+          <Item class="ModuleScript" referent="105">
             <Properties>
               <string name="Name">University</string>
               <string name="Source"><![CDATA[--[[
@@ -17106,7 +17561,7 @@ end
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="105">
+        <Item class="ModuleScript" referent="106">
           <Properties>
             <string name="Name">Homes</string>
             <string name="Source"><![CDATA[--[[
@@ -17314,7 +17769,7 @@ return Homes
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="106">
+        <Item class="ModuleScript" referent="107">
           <Properties>
             <string name="Name">Town</string>
             <string name="Source"><![CDATA[--[[
@@ -17528,23 +17983,23 @@ return Town
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="107">
+  <Item class="StarterPlayer" referent="108">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="108">
+    <Item class="StarterPlayerScripts" referent="109">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="109">
+      <Item class="Folder" referent="110">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="Folder" referent="110">
+        <Item class="Folder" referent="111">
           <Properties>
             <string name="Name">Controllers</string>
           </Properties>
-          <Item class="ModuleScript" referent="111">
+          <Item class="ModuleScript" referent="112">
             <Properties>
               <string name="Name">AchievementsController</string>
               <string name="Source"><![CDATA[--[[
@@ -17813,7 +18268,7 @@ return AchievementsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="112">
+          <Item class="ModuleScript" referent="113">
             <Properties>
               <string name="Name">AmbienceController</string>
               <string name="Source"><![CDATA[--[[
@@ -17823,7 +18278,8 @@ return AchievementsController
 	at the harbour...), switching to AmbientNight after dark, crossfading as
 	you walk between districts. The busker in the Plaza plays music you hear
 	when you're near him.
-	All sounds come from Shared/Data/SoundIds and follow the Sound effects
+	All sounds come from Shared/Data/SoundIds (their own id, or their part of
+	the ambience sheet, through AudioController) and follow the Sound effects
 	volume. Empty ids are silent, so the game works before audio is added.
 ]]
 
@@ -17832,11 +18288,11 @@ local SoundService = game:GetService("SoundService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local World = require(Shared.Data.World)
-local SoundIds = require(Shared.Data.SoundIds)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Anim = require(UILib.Anim)
 
+local AudioController = require(script.Parent.AudioController)
 local ExploreController = require(script.Parent.ExploreController)
 local DayNightController = require(script.Parent.DayNightController)
 
@@ -17877,16 +18333,12 @@ function AmbienceController.Set(key: string?)
 			old:Destroy()
 		end)
 	end
-	local id = key and SoundIds[key]
-	if type(id) == "string" and id ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = key
-		sound.SoundId = id
-		sound.Looped = true
+	local sound = key and AudioController.NewSound(key, true)
+	if sound then
 		sound.Volume = 0
 		sound.SoundGroup = sfxGroup()
 		sound.Parent = SoundService
-		sound:Play()
+		AudioController.StartLoop(sound)
 		Anim.Tween(sound, { Volume = AmbienceController.Volume }, 1.5)
 		currentSound = sound
 	end
@@ -17901,20 +18353,20 @@ local function busker(on: boolean)
 		return
 	end
 	local music = head:FindFirstChild("CYL_BuskerMusic") :: Sound?
-	if not music and on and SoundIds.BuskerMusic ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = "CYL_BuskerMusic"
-		sound.SoundId = SoundIds.BuskerMusic
-		sound.Looped = true
-		sound.Volume = 0.8
-		sound.RollOffMaxDistance = 70
-		sound.SoundGroup = sfxGroup()
-		sound.Parent = head
-		music = sound
+	if not music and on then
+		local sound = AudioController.NewSound("BuskerMusic", true)
+		if sound then
+			sound.Name = "CYL_BuskerMusic"
+			sound.Volume = 0.8
+			sound.RollOffMaxDistance = 70
+			sound.SoundGroup = sfxGroup()
+			sound.Parent = head
+			music = sound
+		end
 	end
 	if music then
 		if on then
-			music:Play()
+			AudioController.StartLoop(music)
 		else
 			music:Stop()
 		end
@@ -17947,30 +18399,50 @@ return AmbienceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="113">
+          <Item class="ModuleScript" referent="114">
             <Properties>
               <string name="Name">AudioController</string>
               <string name="Source"><![CDATA[--[[
 	AudioController  (StarterPlayerScripts.Client.Controllers.AudioController)
-	Creates Music and SFX SoundGroups (driven by the volume settings), plays UI
-	sound effects and switches background music per screen.
-	Asset ids live in Shared.Data.SoundIds; empty ids are skipped.
+	Creates the Music and SFX SoundGroups (driven by the volume settings),
+	plays UI sound effects, switches background music per screen with a short
+	crossfade, and plays the reveal music while a Life Reveal is showing.
+
+	Where each sound comes from (Shared.Data.SoundIds):
+	  • its own id, if you set one (e.g. Click = "rbxassetid://123"), or
+	  • its part of a sheet: all the short effects live in one uploaded file
+	    (SfxSheet) and the ambience in another (AmbienceSheet). Shared.Data.
+	    SoundSheet says where each sound starts and ends in its sheet.
+	Empty ids are skipped, so the game runs (silently) before audio is added.
+
+	Used by every controller that calls AudioController.Play(name), by
+	AmbienceController (NewSound, StartLoop) and by RevealController
+	(SetMusicOverride).
 ]]
 
+local ContentProvider = game:GetService("ContentProvider")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
 
-local SoundIds = require(ReplicatedStorage:WaitForChild("Shared").Data.SoundIds)
-local Components = require(script.Parent.Parent:WaitForChild("UILib").Components)
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local SoundIds = require(Shared.Data.SoundIds)
+local SoundSheet = require(Shared.Data.SoundSheet)
+local UILib = script.Parent.Parent:WaitForChild("UILib")
+local Components = require(UILib.Components)
+local Anim = require(UILib.Anim)
 
 local AudioController = {}
 AudioController.Priority = 2
+AudioController.MusicVolume = 0.5 -- each track's own volume; the Music setting scales the group
 
 local musicGroup: SoundGroup
 local sfxGroup: SoundGroup
-local sfxCache: { [string]: Sound } = {}
+local sfxCache: { [string]: Sound | false } = {}
+local playTokens: { [string]: number } = {}
 local currentMusic: Sound? = nil
 local currentMusicName: string? = nil
+local screenTrack: string? = nil
+local overrideTrack: string? = nil
 
 local MUSIC_FOR_SCREEN = {
 	Menu = "MenuMusic",
@@ -17982,53 +18454,186 @@ local MUSIC_FOR_SCREEN = {
 	Explore = "WorldMusic",
 }
 
-local function makeSound(name: string, group: SoundGroup, looped: boolean): Sound?
-	local id = SoundIds[name]
-	if type(id) ~= "string" or id == "" then
+local function hasId(id): boolean
+	return type(id) == "string" and id ~= ""
+end
+
+-- Where a sound comes from: its own id, or the sheet's id and { start, end }.
+function AudioController.Resolve(name: string): (string?, { number }?)
+	if hasId(SoundIds[name]) then
+		return SoundIds[name], nil
+	end
+	local sfx = SoundSheet.Sfx[name]
+	if sfx and hasId(SoundIds.SfxSheet) then
+		return SoundIds.SfxSheet, sfx
+	end
+	local ambience = SoundSheet.Ambience[name]
+	if ambience and hasId(SoundIds.AmbienceSheet) then
+		return SoundIds.AmbienceSheet, ambience
+	end
+	return nil, nil
+end
+
+-- A new, unparented Sound for `name`, or nil while it has no audio. A sound
+-- inside a sheet plays (and loops) only its own part of the file.
+function AudioController.NewSound(name: string, looped: boolean): Sound?
+	local id, region = AudioController.Resolve(name)
+	if not id then
 		return nil
 	end
 	local sound = Instance.new("Sound")
 	sound.Name = name
 	sound.SoundId = id
 	sound.Looped = looped
-	sound.SoundGroup = group
-	sound.Parent = group
+	if region then
+		sound.PlaybackRegionsEnabled = true
+		sound.PlaybackRegion = NumberRange.new(region[1], region[2])
+		sound.LoopRegion = NumberRange.new(region[1], region[2])
+		sound:SetAttribute("RegionStart", region[1])
+		sound:SetAttribute("RegionEnd", region[2])
+	end
 	return sound
 end
 
-function AudioController.Play(name: string)
-	local sound = sfxCache[name]
-	if sound == nil then
-		sound = makeSound(name, sfxGroup, false)
-		sfxCache[name] = sound or (false :: any)
+-- Plays a sound from the start of its part. It stops it first, because
+-- Play() on a sound that is already playing can ignore the region's start.
+-- A sheet sound that hasn't loaded yet is skipped (it would start from the
+-- very beginning of the sheet).
+function AudioController.PlayFromStart(sound: Sound): boolean
+	local start = sound:GetAttribute("RegionStart")
+	if type(start) == "number" and not sound.IsLoaded then
+		return false
 	end
-	if sound then
-		sound.TimePosition = 0
-		sound:Play()
+	sound:Stop()
+	sound.TimePosition = if type(start) == "number" then start else 0
+	sound:Play()
+	return true
+end
+
+-- Starts a looping sound once it has loaded and, for a sheet, keeps it
+-- inside its part in case LoopRegion slips. The watch ends when the sound
+-- stops, is destroyed or is started again.
+function AudioController.StartLoop(sound: Sound)
+	local token = (tonumber(sound:GetAttribute("LoopToken")) or 0) + 1
+	sound:SetAttribute("LoopToken", token)
+	local function current(): boolean
+		return sound.Parent ~= nil and sound:GetAttribute("LoopToken") == token
+	end
+	task.spawn(function()
+		local deadline = os.clock() + 30
+		while not sound.IsLoaded and current() and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		if not current() or not AudioController.PlayFromStart(sound) then
+			return
+		end
+		local start, stop = sound:GetAttribute("RegionStart"), sound:GetAttribute("RegionEnd")
+		if type(start) ~= "number" or type(stop) ~= "number" then
+			return
+		end
+		while current() and sound.Playing do
+			task.wait(0.25)
+			if current() and sound.Playing and (sound.TimePosition >= stop - 0.01 or sound.TimePosition < start - 0.3) then
+				sound.TimePosition = start
+			end
+		end
+	end)
+end
+
+local function sfxSound(name: string): Sound?
+	local cached = sfxCache[name]
+	if cached == nil then
+		local sound = AudioController.NewSound(name, false)
+		if sound then
+			sound.SoundGroup = sfxGroup
+			sound.Parent = sfxGroup
+		end
+		cached = sound or false
+		sfxCache[name] = cached
+	end
+	return cached or nil
+end
+
+function AudioController.Play(name: string)
+	local sound = sfxSound(name)
+	if not sound or not AudioController.PlayFromStart(sound) then
+		return
+	end
+	local start, stop = sound:GetAttribute("RegionStart"), sound:GetAttribute("RegionEnd")
+	if type(start) == "number" and type(stop) == "number" then
+		-- Stop at the end of its part even if the region were ignored.
+		local token = (playTokens[name] or 0) + 1
+		playTokens[name] = token
+		task.delay(stop - start + 0.05, function()
+			if playTokens[name] == token then
+				sound:Stop()
+			end
+		end)
 	end
 end
 
+local function fadeOut(sound: Sound)
+	Anim.Tween(sound, { Volume = 0 }, 0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+	task.delay(0.9, function()
+		sound:Stop()
+		sound:Destroy()
+	end)
+end
+
+-- Switches the background music (nil: silence), fading between tracks.
 function AudioController.PlayMusic(name: string?)
 	if name == currentMusicName then
 		return
 	end
 	currentMusicName = name
 	if currentMusic then
-		currentMusic:Stop()
-		currentMusic:Destroy()
+		fadeOut(currentMusic)
 		currentMusic = nil
 	end
-	if name then
-		currentMusic = makeSound(name, musicGroup, true)
-		if currentMusic then
-			currentMusic:Play()
-		end
+	local sound = name and AudioController.NewSound(name, true)
+	if sound then
+		sound.Volume = 0
+		sound.SoundGroup = musicGroup
+		sound.Parent = musicGroup
+		sound:Play()
+		Anim.Tween(sound, { Volume = AudioController.MusicVolume }, 1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+		currentMusic = sound
 	end
+end
+
+function AudioController.CurrentMusic(): string?
+	return currentMusicName
+end
+
+-- While set (during a Life Reveal), this track plays instead of the
+-- screen's music; clearing it goes back to the screen's music.
+function AudioController.SetMusicOverride(name: string?)
+	overrideTrack = name
+	AudioController.PlayMusic(overrideTrack or screenTrack)
 end
 
 function AudioController.SetVolumes(music: number, sfx: number)
 	musicGroup.Volume = math.clamp(music, 0, 1)
 	sfxGroup.Volume = math.clamp(sfx, 0, 1)
+end
+
+-- Loads the effects sheet early, so the first clicks already have sound.
+local function preload()
+	local sounds = {}
+	for name in pairs(SoundSheet.Sfx) do
+		local sound = sfxSound(name)
+		if sound then
+			table.insert(sounds, sound)
+		end
+	end
+	if #sounds > 0 then
+		local ok, err = pcall(function()
+			ContentProvider:PreloadAsync(sounds)
+		end)
+		if not ok then
+			warn("[Audio] couldn't preload the sound effects: " .. tostring(err))
+		end
+	end
 end
 
 function AudioController.Init()
@@ -18044,11 +18649,13 @@ function AudioController.Init()
 end
 
 function AudioController.Start()
+	task.spawn(preload)
 	local UIController = require(script.Parent.UIController)
 	UIController.ScreenChanged:Connect(function(screen)
 		local track = MUSIC_FOR_SCREEN[screen]
 		if track then
-			AudioController.PlayMusic(track)
+			screenTrack = track
+			AudioController.PlayMusic(overrideTrack or screenTrack)
 		end
 	end)
 end
@@ -18057,7 +18664,7 @@ return AudioController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="114">
+          <Item class="ModuleScript" referent="115">
             <Properties>
               <string name="Name">CollectiblesController</string>
               <string name="Source"><![CDATA[--[[
@@ -18144,7 +18751,7 @@ return CollectiblesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="115">
+          <Item class="ModuleScript" referent="116">
             <Properties>
               <string name="Name">ControlsController</string>
               <string name="Source"><![CDATA[--[[
@@ -18194,7 +18801,7 @@ return ControlsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="116">
+          <Item class="ModuleScript" referent="117">
             <Properties>
               <string name="Name">DailyController</string>
               <string name="Source"><![CDATA[--[[
@@ -18319,7 +18926,7 @@ return DailyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="117">
+          <Item class="ModuleScript" referent="118">
             <Properties>
               <string name="Name">DataController</string>
               <string name="Source"><![CDATA[--[[
@@ -18409,7 +19016,7 @@ return DataController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="118">
+          <Item class="ModuleScript" referent="119">
             <Properties>
               <string name="Name">DayNightController</string>
               <string name="Source"><![CDATA[--[[
@@ -18526,7 +19133,7 @@ return DayNightController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="119">
+          <Item class="ModuleScript" referent="120">
             <Properties>
               <string name="Name">DecisionController</string>
               <string name="Source"><![CDATA[--[[
@@ -19615,7 +20222,7 @@ return DecisionController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="120">
+          <Item class="ModuleScript" referent="121">
             <Properties>
               <string name="Name">DialogueController</string>
               <string name="Source"><![CDATA[--[[
@@ -19756,7 +20363,7 @@ return DialogueController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="121">
+          <Item class="ModuleScript" referent="122">
             <Properties>
               <string name="Name">DoorsController</string>
               <string name="Source"><![CDATA[--[[
@@ -19840,7 +20447,7 @@ return DoorsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="122">
+          <Item class="ModuleScript" referent="123">
             <Properties>
               <string name="Name">ExploreController</string>
               <string name="Source"><![CDATA[--[[
@@ -19930,10 +20537,7 @@ function ExploreController.ActionsLeft(life): number
 	if not life then
 		return 0
 	end
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
+	return People.ActionsLeft(life)
 end
 
 function ExploreController.IsExploring(): boolean
@@ -20200,7 +20804,7 @@ function ExploreController.UpdateBar()
 		refs.Sub.Text = ("Age %d · %s · %s"):format(life.Age, stage.DisplayName, place)
 		refs.Money:FindFirstChild("Label").Text = "💰 " .. Format.Money(life.Money)
 		local left = ExploreController.ActionsLeft(life)
-		refs.Actions:FindFirstChild("Label").Text = ("⚡ %d/%d actions"):format(left, People.ActionsPerTurn)
+		refs.Actions:FindFirstChild("Label").Text = ("⚡ %d/%d actions"):format(left, (People.FreeTime(life)))
 		refs.Actions:FindFirstChild("Label").TextColor3 = if left > 0 then Theme.Color.Text else Theme.Color.Warning
 	else
 		refs.Sub.Text = "No life yet · " .. place
@@ -20375,7 +20979,7 @@ return ExploreController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="123">
+          <Item class="ModuleScript" referent="124">
             <Properties>
               <string name="Name">FinanceController</string>
               <string name="Source"><![CDATA[--[[
@@ -20588,7 +21192,7 @@ return FinanceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="124">
+          <Item class="ModuleScript" referent="125">
             <Properties>
               <string name="Name">FriendsController</string>
               <string name="Source"><![CDATA[--[[
@@ -20906,7 +21510,7 @@ return FriendsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="125">
+          <Item class="ModuleScript" referent="126">
             <Properties>
               <string name="Name">FutureController</string>
               <string name="Source"><![CDATA[--[[
@@ -20926,6 +21530,7 @@ local Net = require(Shared.Net)
 local Futures = require(Shared.Util.Futures)
 local Format = require(Shared.Util.Format)
 local LifeStages = require(Shared.Data.LifeStages)
+local Careers = require(Shared.Data.Careers)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
@@ -20990,6 +21595,10 @@ local function render()
 	for i, entry in ipairs(risks) do
 		bar(scroll, 30 + i, entry.Icon, entry.Title, entry.Pct, false)
 	end
+	local arrest = Careers.ArrestChance(life.Career.Id, life.Career.Level, life.Stats.Intelligence)
+	if arrest > 0 then
+		Create.Label({ Name = "ArrestRisk", Text = ("🚓 Crime career: about a %d%% chance every year of being caught. Getting caught means prison, and losing most of your money."):format(math.round(arrest * 100)), TextColor3 = Theme.Color.Negative, TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 45, Parent = scroll })
+	end
 
 	local journey = {}
 	for _, r in ipairs(life.Reveals) do
@@ -21035,6 +21644,27 @@ local function compareView(me, them)
 		local winner = if math.abs(a - b) < 5 then "🤝" elseif (a > b) == info.Positive then "⬅️" else "➡️"
 		Create.Label({ Text = ("%s %s   <b>%d%%</b>  %s  <b>%d%%</b>"):format(info.Icon, info.Title, a, winner, b), RichText = true, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 + i, Parent = scroll })
 	end
+	-- How each life got here: different choices, different futures.
+	heading(scroll, "HOW YOU EACH GOT HERE", 20)
+	local function story(card, who: string, order: number)
+		Create.Label({ Text = who, FontFace = Theme.Font.Bold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order, Parent = scroll })
+		local choices = card.KeyChoices or {}
+		for i, c in ipairs(choices) do
+			Create.Label({ Name = "Choice", Text = ("At %d: %s"):format(c.Age, c.Choice), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + i, Parent = scroll })
+		end
+		if #choices == 0 then
+			Create.Label({ Text = "No big choices yet.", TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + 1, Parent = scroll })
+		end
+		local became = table.clone(card.Traits or {})
+		for _, a in ipairs(card.Achievements or {}) do
+			table.insert(became, a)
+		end
+		if #became > 0 then
+			Create.Label({ Text = table.concat(became, " · "), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.Gold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + 5, Parent = scroll })
+		end
+	end
+	story(mine, "You", 21)
+	story(theirs, them.DisplayName, 28)
 	if mine.Stats and theirs.Stats then
 		heading(scroll, "STATS", 40)
 		for i, statName in ipairs(StatDefinitions.Order) do
@@ -21176,7 +21806,7 @@ return FutureController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="126">
+          <Item class="ModuleScript" referent="127">
             <Properties>
               <string name="Name">GatesController</string>
               <string name="Source"><![CDATA[--[[
@@ -21300,7 +21930,7 @@ return GatesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="127">
+          <Item class="ModuleScript" referent="128">
             <Properties>
               <string name="Name">GraphicsController</string>
               <string name="Source"><![CDATA[--[[
@@ -21364,7 +21994,7 @@ return GraphicsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="128">
+          <Item class="ModuleScript" referent="129">
             <Properties>
               <string name="Name">HUDController</string>
               <string name="Source"><![CDATA[--[[
@@ -21734,7 +22364,7 @@ return HUDController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="129">
+          <Item class="ModuleScript" referent="130">
             <Properties>
               <string name="Name">HelpController</string>
               <string name="Source"><![CDATA[--[[
@@ -21781,7 +22411,7 @@ HelpController.Topics = {
 	end },
 	{ Id = "Stats", Title = "What do the stats mean?", Icon = "📊", Text = statsText },
 	{ Id = "Actions", Title = "Actions and Lifeville", Icon = "🌆", Text = function()
-		return ("Between decisions you get %d actions. Spend them on 👥 People (time, gifts, talks), or press 🌆 to explore Lifeville: study at school, run in the park, eat out, work an extra shift at your job and more. More of the town opens as you grow up: Downtown and the harbour at %d, the university and Career Row at %d, the Sunset Club at %d."):format(People.ActionsPerTurn, World.StageAges[2], World.StageAges[3], World.StageAges[6])
+		return ("Between decisions you usually get %d actions of free time (fewer after a busy choice like studying every day, more after a relaxed one). Spend them on 👥 People (time, gifts, talks), or press 🌆 to explore Lifeville: study at school, run in the park, eat out, work an extra shift at your job and more. More of the town opens as you grow up: Downtown and the harbour at %d, the university and Career Row at %d, the Sunset Club at %d."):format(People.ActionsPerTurn, World.StageAges[2], World.StageAges[3], World.StageAges[6])
 	end },
 	{ Id = "Reveal", Title = "What is the Life Reveal?", Icon = "🔮", Text = function()
 		return "At the end of every life stage, the Life Reveal predicts your possible futures from your real choices and stats. The odds change as you live, sometimes with a twist. At 85 you get your ending, and you can compare what was predicted with what really happened in 📜 Life History."
@@ -21856,7 +22486,7 @@ return HelpController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="130">
+          <Item class="ModuleScript" referent="131">
             <Properties>
               <string name="Name">InventoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -22018,7 +22648,7 @@ return InventoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="131">
+          <Item class="ModuleScript" referent="132">
             <Properties>
               <string name="Name">LeaderboardController</string>
               <string name="Source"><![CDATA[--[[
@@ -22186,7 +22816,7 @@ return LeaderboardController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="132">
+          <Item class="ModuleScript" referent="133">
             <Properties>
               <string name="Name">LifeHistoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -22461,7 +23091,7 @@ return LifeHistoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="133">
+          <Item class="ModuleScript" referent="134">
             <Properties>
               <string name="Name">LifestyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -22597,7 +23227,7 @@ return LifestyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="134">
+          <Item class="ModuleScript" referent="135">
             <Properties>
               <string name="Name">LoadingController</string>
               <string name="Source"><![CDATA[--[[
@@ -22744,7 +23374,7 @@ return LoadingController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="135">
+          <Item class="ModuleScript" referent="136">
             <Properties>
               <string name="Name">MapController</string>
               <string name="Source"><![CDATA[--[[
@@ -22978,7 +23608,7 @@ return MapController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="136">
+          <Item class="ModuleScript" referent="137">
             <Properties>
               <string name="Name">MenuController</string>
               <string name="Source"><![CDATA[--[[
@@ -23725,7 +24355,7 @@ return MenuController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="137">
+          <Item class="ModuleScript" referent="138">
             <Properties>
               <string name="Name">NotificationController</string>
               <string name="Source"><![CDATA[--[[
@@ -23906,7 +24536,7 @@ return NotificationController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="138">
+          <Item class="ModuleScript" referent="139">
             <Properties>
               <string name="Name">PartyController</string>
               <string name="Source"><![CDATA[--[[
@@ -23918,6 +24548,9 @@ return NotificationController
 	  • opens the group-decision vote panel, live tally and countdown, then
 	    what the group chose and what it meant for YOUR life
 	  • plays Group Life Reveals (RevealController.PlayGroup)
+	  • offers friends' moments: when someone in your circle finishes a stage
+	    or a whole life, a card asks if you'd like to watch it
+	    (RevealController.PlayFriend)
 	  • shows city-event invitations with Join / Skip, and a summary
 ]]
 
@@ -23930,6 +24563,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Format = require(Shared.Util.Format)
+local Futures = require(Shared.Util.Futures)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
@@ -24331,6 +24965,42 @@ local function onCitySummary(summary)
 	end
 end
 
+-- ===== Friends' moments =====
+local momentCount = 0
+local function onFriendMoment(moment)
+	if type(moment) ~= "table" or type(moment.DisplayName) ~= "string" then
+		return
+	end
+	-- Not on top of your own reveal: it waits (a little) until that ends.
+	local waited = 0
+	while RevealController.IsPlaying() and waited < 120 do
+		waited += task.wait(0.5)
+	end
+	momentCount += 1
+	local title, body
+	if moment.Kind == "Final" and moment.Ending then
+		title = "🌟 " .. moment.DisplayName .. "'s life is complete!"
+		body = ("%s lived to %d and will be remembered as %s %s. Watch their final reveal?"):format(moment.LifeName, moment.Age, moment.Ending.Icon, moment.Ending.Title)
+	else
+		local best = Futures.Sorted(moment.Predictions or {})[1]
+		title = "🔮 " .. moment.DisplayName .. " just had a Life Reveal"
+		body = ("%s finished %s. Most likely future: %s %s (%d%%).%s Watch it?"):format(
+			moment.LifeName,
+			moment.StageName or "a stage",
+			best.Icon,
+			best.Title,
+			best.Pct,
+			if moment.Twist then " And there was a plot twist!" else ""
+		)
+	end
+	promptCard("Moment" .. momentCount, title, body, 30, {
+		{ Name = "WatchMoment", Text = "Watch", OnClick = function()
+			RevealController.PlayFriend(moment)
+		end },
+		{ Name = "SkipMoment", Text = "Not now" },
+	})
+end
+
 -- ===== Lifecycle =====
 function PartyController.Init()
 	promptStack = Create("Frame", {
@@ -24360,6 +25030,9 @@ function PartyController.Start()
 	end)
 	Net.OnEvent("CityEvent", onCityEvent)
 	Net.OnEvent("CityEventSummary", onCitySummary)
+	Net.OnEvent("FriendMoment", function(moment)
+		task.spawn(onFriendMoment, moment)
+	end)
 	local ok, current = Net.Invoke("GetPartyState")
 	if ok then
 		setState(current)
@@ -24370,13 +25043,14 @@ return PartyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="139">
+          <Item class="ModuleScript" referent="140">
             <Properties>
               <string name="Name">PeopleController</string>
               <string name="Source"><![CDATA[--[[
 	PeopleController  (StarterPlayerScripts.Client.Controllers.PeopleController)
 	The 👥 People panel: everyone in your life with their bond, plus actions.
-	You get People.ActionsPerTurn actions between decisions:
+	You get a few actions between decisions (People.FreeTime: usually 2,
+	fewer when you're busy, more when you take it easy):
 	  Spend time · Give a gift · Talk   (per person)
 	  Meet new friends · Look for love  (age 18+, when single)
 	The server validates and applies every action (LifeService → Lib/Actions).
@@ -24416,12 +25090,7 @@ local ERRORS = {
 local handle = nil
 local busy = false
 
-function PeopleController.ActionsLeft(life): number
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
-end
+PeopleController.ActionsLeft = People.ActionsLeft
 
 local function bondWord(bond: number): string
 	if bond >= 85 then
@@ -24517,8 +25186,12 @@ function render()
 	handle.Clear()
 	local narrow = UIController.IsNarrow()
 	local left = PeopleController.ActionsLeft(life)
+	local _, why = People.FreeTime(life)
 	handle.Subtitle.Text = ("%d action%s left before your next decision"):format(left, if left == 1 then "" else "s")
 	local scroll = handle.Scroll
+	if #why > 0 then
+		Create.Label({ Name = "FreeTimeWhy", Text = table.concat(why, "  ·  "), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = -1, Parent = scroll })
+	end
 
 	local top = Create("Frame", { Name = "Meet", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 50), LayoutOrder = 0, Parent = scroll })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = top
@@ -24584,7 +25257,7 @@ return PeopleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="140">
+          <Item class="ModuleScript" referent="141">
             <Properties>
               <string name="Name">ProfileController</string>
               <string name="Source"><![CDATA[--[[
@@ -24707,7 +25380,7 @@ return ProfileController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="141">
+          <Item class="ModuleScript" referent="142">
             <Properties>
               <string name="Name">RevealController</string>
               <string name="Source"><![CDATA[--[[
@@ -25015,8 +25688,8 @@ end
 -- Falling glyphs from an equipped Reveal effect (shop cosmetic). They live in
 -- their own layer above the steps, so they keep falling into the next step
 -- (e.g. when the player skips straight to the end card).
-local function effectRain(count: number)
-	local glyphs = StyleController.Get().RevealGlyphs
+local function effectRain(count: number, glyphs: { string }?)
+	glyphs = glyphs or StyleController.Get().RevealGlyphs
 	if not glyphs or Anim.Reduced then
 		return
 	end
@@ -25142,6 +25815,7 @@ end
 local function begin()
 	playing = true
 	UIController.HoldPanels("Reveal", true) -- a group vote waits rather than open unseen underneath
+	AudioController.SetMusicOverride("RevealMusic")
 	session.Fast = false
 	session.Skip = false
 	gui.Enabled = true
@@ -25173,6 +25847,7 @@ local function finish()
 		releaseFocus = nil
 	end
 	UIController.HoldPanels("Reveal", false)
+	AudioController.SetMusicOverride(nil)
 	require(script.Parent.ShowcaseController).End() -- never leave the camera flying
 end
 
@@ -25557,7 +26232,7 @@ function RevealController.PlayGroup(payload)
 				start(0.6)
 				pause(0.25)
 			end
-			local headline = label(c2, { Text = card.Headline, FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 20 })
+			local headline = label(c2, { Text = if entry.IsYou then card.Headline else Futures.HeadlineAbout(card.Predictions, entry.DisplayName), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 20 })
 			typewrite(headline, 60)
 			pause(1.6)
 		end
@@ -25582,6 +26257,117 @@ function RevealController.PlayGroup(payload)
 		{ Name = "RevealGroupClose", Text = "Close", Icon = "👍", Result = "Close", Width = 240 },
 	})
 	finish()
+end
+
+-- ===== A friend's moment =====
+-- Someone in your Life Circle finished a stage or a whole life, and you
+-- chose to watch (PartyController offers it). A short reveal of THEIR life,
+-- with their own reveal effect, then a side-by-side comparison if you like.
+function RevealController.PlayFriend(moment)
+	if not waitTurn(120) then
+		return nil
+	end
+	begin()
+	AudioController.Play("StageComplete")
+	local width = math.min(700, size().X - 40)
+	local name = moment.DisplayName
+	local final = moment.Kind == "Final" and moment.Ending ~= nil
+
+	-- 1. Title
+	local step = newStep()
+	lightRays(step, if final then Theme.Color.Gold else Theme.Color.AccentAlt)
+	local col = column(step, width)
+	label(col, { Text = Avatar.Line(name, moment.Style), RichText = true, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+	local title = label(col, { Name = "FriendTitle", Text = if final then "🌟  FINAL LIFE REVEAL" else "🔮  LIFE REVEAL", FontFace = Theme.Font.Heavy, TextSize = 56, LayoutOrder = 2 })
+	Create.Gradient(Theme.Gradient.Title).Parent = title
+	local subtitle = if final
+		then ("%s's life is complete. They lived to %d."):format(moment.LifeName, moment.Age)
+		else ("%s just finished %s. They're %d now."):format(moment.LifeName, moment.StageName or "a stage", moment.Age)
+	label(col, { Text = subtitle, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.H3, LayoutOrder = 3 })
+	Anim.Pop(title, 0.6, 0.9)
+	if moment.Glyphs then
+		effectRain(18, moment.Glyphs)
+	end
+	pause(1.8)
+
+	if final then
+		-- 2. How their life ended, and what it became
+		if not session.Skip then
+			local s2 = newStep()
+			lightRays(s2, Theme.Color.Gold)
+			local c2 = column(s2, width)
+			label(c2, { Text = moment.Ending.Icon, TextSize = 84, LayoutOrder = 1 })
+			local ending = label(c2, { Name = "FriendEnding", Text = string.upper(moment.Ending.Title), FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, TextColor3 = Theme.Color.Gold, LayoutOrder = 2 })
+			Anim.Pop(ending, 0.6, 0.6)
+			AudioController.Play("Positive")
+			local line = label(c2, { Text = moment.Ending.Line or "", TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.H3, LayoutOrder = 3 })
+			typewrite(line, 50)
+			local facts = { "💼 " .. (moment.Career or "No career") }
+			if type(moment.NetWorth) == "number" then
+				table.insert(facts, "💰 " .. Format.Money(moment.NetWorth))
+			end
+			if type(moment.Happiness) == "number" then
+				table.insert(facts, "😊 Happiness " .. tostring(math.round(moment.Happiness)))
+			end
+			label(c2, { Name = "FriendFacts", Text = table.concat(facts, "   "), FontFace = Theme.Font.Bold, LayoutOrder = 4 })
+			local became = {}
+			for _, id in ipairs(moment.CameTrue or {}) do
+				local info = Futures.Info[id]
+				if info and info.Positive then
+					table.insert(became, info.Icon .. " " .. info.Title)
+				end
+			end
+			label(c2, { Name = "FriendBecame", Text = if #became > 0 then "Their life became: " .. table.concat(became, " · ") else "Their life took its own unpredictable path.", FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 5 })
+			pause(3)
+		end
+	else
+		-- 2. Their most likely futures
+		if not session.Skip then
+			local s2 = newStep()
+			local c2 = column(s2, width)
+			label(c2, { Text = "Their most likely futures", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+			local positives = Futures.Sorted(moment.Predictions or {})
+			local starters = {}
+			for i = 1, math.min(3, #positives) do
+				table.insert(starters, futureBar(c2, positives[i], nil, 10 + i, width))
+			end
+			for _, start in ipairs(starters) do
+				start(0.6)
+				AudioController.Play("Select")
+				pause(0.3)
+			end
+			local headline = label(c2, { Name = "FriendHeadline", Text = Futures.HeadlineAbout(moment.Predictions or {}, name), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, TextSize = Theme.TextSize.H3, LayoutOrder = 20 })
+			typewrite(headline, 55)
+			pause(1.8)
+		end
+		-- 3. A twist, if one hit them
+		if not session.Skip and moment.Twist then
+			flash()
+			AudioController.Play("Negative")
+			local s3 = newStep()
+			local c3 = column(s3, width)
+			local but = label(c3, { Text = "⚡ PLOT TWIST", FontFace = Theme.Font.Heavy, TextSize = 56, TextColor3 = Theme.Color.Gold, LayoutOrder = 1 })
+			Anim.Shake(but)
+			label(c3, { Text = moment.Twist.Icon, TextSize = 72, LayoutOrder = 2 })
+			label(c3, { Name = "FriendTwist", Text = moment.Twist.Title, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 3 })
+			pause(2.2)
+		end
+	end
+
+	-- End card
+	local result = endCard(
+		if final then "Different choices. Different lives." else name .. "'s future can still change.",
+		if final then "See how their life compares with yours?" else "So can yours. Compare your futures side by side?",
+		{
+			{ Name = "FriendCompare", Text = "Compare with mine", Icon = "⚖️", Result = "Compare", Width = 300 },
+			{ Name = "FriendClose", Text = "Close", Icon = "👍", Style = "Secondary", Result = "Close", Width = 200 },
+		}
+	)
+	finish()
+	if result == "Compare" then
+		require(script.Parent.FutureController).OpenCompareWith(moment.UserId)
+	end
+	return result
 end
 
 function RevealController.Init()
@@ -25609,7 +26395,7 @@ return RevealController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="142">
+          <Item class="ModuleScript" referent="143">
             <Properties>
               <string name="Name">SettingsController</string>
               <string name="Source"><![CDATA[--[[
@@ -25782,7 +26568,7 @@ return SettingsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="143">
+          <Item class="ModuleScript" referent="144">
             <Properties>
               <string name="Name">SettingsMenu</string>
               <string name="Source"><![CDATA[--[[
@@ -25964,7 +26750,7 @@ return SettingsMenu
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="144">
+          <Item class="ModuleScript" referent="145">
             <Properties>
               <string name="Name">ShopController</string>
               <string name="Source"><![CDATA[--[[
@@ -26412,7 +27198,7 @@ return ShopController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="145">
+          <Item class="ModuleScript" referent="146">
             <Properties>
               <string name="Name">ShowcaseController</string>
               <string name="Source"><![CDATA[--[[
@@ -26518,7 +27304,7 @@ return ShowcaseController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="146">
+          <Item class="ModuleScript" referent="147">
             <Properties>
               <string name="Name">StyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -26593,7 +27379,7 @@ return StyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="147">
+          <Item class="ModuleScript" referent="148">
             <Properties>
               <string name="Name">TradeController</string>
               <string name="Source"><![CDATA[--[[
@@ -26871,7 +27657,7 @@ return TradeController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="148">
+          <Item class="ModuleScript" referent="149">
             <Properties>
               <string name="Name">TrafficController</string>
               <string name="Source"><![CDATA[--[[
@@ -27018,7 +27804,7 @@ return TrafficController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="149">
+          <Item class="ModuleScript" referent="150">
             <Properties>
               <string name="Name">TutorialController</string>
               <string name="Source"><![CDATA[--[[
@@ -27268,7 +28054,7 @@ return TutorialController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="150">
+          <Item class="ModuleScript" referent="151">
             <Properties>
               <string name="Name">UIController</string>
               <string name="Source"><![CDATA[--[[
@@ -28184,7 +28970,7 @@ return UIController
             </Properties>
           </Item>
         </Item>
-        <Item class="LocalScript" referent="151">
+        <Item class="LocalScript" referent="152">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[--[[
@@ -28241,11 +29027,11 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="152">
+        <Item class="Folder" referent="153">
           <Properties>
             <string name="Name">UILib</string>
           </Properties>
-          <Item class="ModuleScript" referent="153">
+          <Item class="ModuleScript" referent="154">
             <Properties>
               <string name="Name">Anim</string>
               <string name="Source"><![CDATA[--[[
@@ -28409,7 +29195,7 @@ return Anim
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="154">
+          <Item class="ModuleScript" referent="155">
             <Properties>
               <string name="Name">Avatar</string>
               <string name="Source"><![CDATA[--[[
@@ -28479,7 +29265,7 @@ return Avatar
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="155">
+          <Item class="ModuleScript" referent="156">
             <Properties>
               <string name="Name">Components</string>
               <string name="Source"><![CDATA[--[[
@@ -29081,7 +29867,7 @@ return Components
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="156">
+          <Item class="ModuleScript" referent="157">
             <Properties>
               <string name="Name">Create</string>
               <string name="Source"><![CDATA[--[[
@@ -29197,7 +29983,7 @@ return Create
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="157">
+          <Item class="ModuleScript" referent="158">
             <Properties>
               <string name="Name">Layout</string>
               <string name="Source"><![CDATA[--[[
@@ -29302,7 +30088,7 @@ return Layout
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="158">
+          <Item class="ModuleScript" referent="159">
             <Properties>
               <string name="Name">Theme</string>
               <string name="Source"><![CDATA[--[[
@@ -29403,13 +30189,13 @@ return Theme
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="159">
+  <Item class="Workspace" referent="160">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
       <bool name="StreamingEnabled">false</bool>
     </Properties>
-    <Item class="Part" referent="160">
+    <Item class="Part" referent="161">
       <Properties>
         <string name="Name">SeaFloor</string>
         <bool name="Anchored">true</bool>
@@ -29439,7 +30225,7 @@ return Theme
         <token name="TopSurface">0</token>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="161">
+    <Item class="SpawnLocation" referent="162">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

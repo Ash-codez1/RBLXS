@@ -5,7 +5,8 @@
 	at the harbour...), switching to AmbientNight after dark, crossfading as
 	you walk between districts. The busker in the Plaza plays music you hear
 	when you're near him.
-	All sounds come from Shared/Data/SoundIds and follow the Sound effects
+	All sounds come from Shared/Data/SoundIds (their own id, or their part of
+	the ambience sheet, through AudioController) and follow the Sound effects
 	volume. Empty ids are silent, so the game works before audio is added.
 ]]
 
@@ -14,11 +15,11 @@ local SoundService = game:GetService("SoundService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local World = require(Shared.Data.World)
-local SoundIds = require(Shared.Data.SoundIds)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Anim = require(UILib.Anim)
 
+local AudioController = require(script.Parent.AudioController)
 local ExploreController = require(script.Parent.ExploreController)
 local DayNightController = require(script.Parent.DayNightController)
 
@@ -59,16 +60,12 @@ function AmbienceController.Set(key: string?)
 			old:Destroy()
 		end)
 	end
-	local id = key and SoundIds[key]
-	if type(id) == "string" and id ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = key
-		sound.SoundId = id
-		sound.Looped = true
+	local sound = key and AudioController.NewSound(key, true)
+	if sound then
 		sound.Volume = 0
 		sound.SoundGroup = sfxGroup()
 		sound.Parent = SoundService
-		sound:Play()
+		AudioController.StartLoop(sound)
 		Anim.Tween(sound, { Volume = AmbienceController.Volume }, 1.5)
 		currentSound = sound
 	end
@@ -83,20 +80,20 @@ local function busker(on: boolean)
 		return
 	end
 	local music = head:FindFirstChild("CYL_BuskerMusic") :: Sound?
-	if not music and on and SoundIds.BuskerMusic ~= "" then
-		local sound = Instance.new("Sound")
-		sound.Name = "CYL_BuskerMusic"
-		sound.SoundId = SoundIds.BuskerMusic
-		sound.Looped = true
-		sound.Volume = 0.8
-		sound.RollOffMaxDistance = 70
-		sound.SoundGroup = sfxGroup()
-		sound.Parent = head
-		music = sound
+	if not music and on then
+		local sound = AudioController.NewSound("BuskerMusic", true)
+		if sound then
+			sound.Name = "CYL_BuskerMusic"
+			sound.Volume = 0.8
+			sound.RollOffMaxDistance = 70
+			sound.SoundGroup = sfxGroup()
+			sound.Parent = head
+			music = sound
+		end
 	end
 	if music then
 		if on then
-			music:Play()
+			AudioController.StartLoop(music)
 		else
 			music:Stop()
 		end

@@ -79,6 +79,7 @@ Reveal.AchievementFlags = {
 	Grandparent = "👶 Became a grandparent",
 	ViralSenior = "📱 Became the internet's favourite grandparent",
 	Prodigy = "🎹 Was a child prodigy",
+	Reformed = "🕊️ Turned their life around",
 }
 
 local function round(n: number): number
@@ -349,6 +350,56 @@ function Reveal.Final(life, nextId: number)
 end
 
 -- ===== Shareable card for comparisons =====
+-- How this life got where it is, for friends comparing futures: its biggest
+-- choices so far (in life order), strongest traits and achievements.
+local function storySoFar(life)
+	local decisions = {}
+	for _, d in ipairs(life.Decisions) do
+		if type(d.X) == "string" and d.X ~= "" then
+			table.insert(decisions, d)
+		end
+	end
+	table.sort(decisions, function(a, b)
+		return (a.I or 0) > (b.I or 0)
+	end)
+	local choices = {}
+	for i = 1, math.min(3, #decisions) do
+		local d = decisions[i]
+		table.insert(choices, { Age = d.Age, Title = d.T or "", Choice = d.X })
+	end
+	table.sort(choices, function(a, b)
+		return a.Age < b.Age
+	end)
+	local traitList = {}
+	for id, strength in pairs(life.Traits) do
+		if Traits.Info[id] then
+			table.insert(traitList, { Id = id, Strength = strength })
+		end
+	end
+	table.sort(traitList, function(a, b)
+		if a.Strength ~= b.Strength then
+			return a.Strength > b.Strength
+		end
+		return a.Id < b.Id
+	end)
+	local traits = {}
+	for i = 1, math.min(3, #traitList) do
+		local info = Traits.Info[traitList[i].Id]
+		table.insert(traits, info.Icon .. " " .. info.DisplayName)
+	end
+	local achievements = {}
+	if (Careers.EducationRank[life.Education] or 0) >= 2 then
+		table.insert(achievements, "🎓 Earned a " .. Careers.EducationNames[life.Education])
+	end
+	for flagId, text in pairs(Reveal.AchievementFlags) do
+		if life.Flags[flagId] then
+			table.insert(achievements, text)
+		end
+	end
+	table.sort(achievements)
+	return choices, traits, achievements
+end
+
 function Reveal.Card(life, includeStats: boolean)
 	local predictions = Futures.Predict(life)
 	local headline = Futures.Headline(predictions)
@@ -364,6 +415,7 @@ function Reveal.Card(life, includeStats: boolean)
 		Married = life.Relationships.Married,
 		Children = life.Relationships.Children,
 	}
+	card.KeyChoices, card.Traits, card.Achievements = storySoFar(life)
 	if includeStats then
 		card.Stats = {}
 		for _, statName in ipairs(StatDefinitions.Order) do

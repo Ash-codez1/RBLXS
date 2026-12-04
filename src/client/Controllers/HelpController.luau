@@ -42,7 +42,7 @@ HelpController.Topics = {
 	end },
 	{ Id = "Stats", Title = "What do the stats mean?", Icon = "📊", Text = statsText },
 	{ Id = "Actions", Title = "Actions and Lifeville", Icon = "🌆", Text = function()
-		return ("Between decisions you get %d actions. Spend them on 👥 People (time, gifts, talks), or press 🌆 to explore Lifeville: study at school, run in the park, eat out, work an extra shift at your job and more. More of the town opens as you grow up: Downtown and the harbour at %d, the university and Career Row at %d, the Sunset Club at %d."):format(People.ActionsPerTurn, World.StageAges[2], World.StageAges[3], World.StageAges[6])
+		return ("Between decisions you usually get %d actions of free time (fewer after a busy choice like studying every day, more after a relaxed one). Spend them on 👥 People (time, gifts, talks), or press 🌆 to explore Lifeville: study at school, run in the park, eat out, work an extra shift at your job and more. More of the town opens as you grow up: Downtown and the harbour at %d, the university and Career Row at %d, the Sunset Club at %d."):format(People.ActionsPerTurn, World.StageAges[2], World.StageAges[3], World.StageAges[6])
 	end },
 	{ Id = "Reveal", Title = "What is the Life Reveal?", Icon = "🔮", Text = function()
 		return "At the end of every life stage, the Life Reveal predicts your possible futures from your real choices and stats. The odds change as you live, sometimes with a twist. At 85 you get your ending, and you can compare what was predicted with what really happened in 📜 Life History."

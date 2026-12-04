@@ -15,7 +15,7 @@ return {
 			{ Id = "Sell", Text = "Sell the company", Description = "Cash out.",
 				Effects = { Career = "None", Money = 600000, Stats = { Happiness = 6, Health = 3 }, Flags = { "SoldCompany" }, Story = "{name} sold the company for $600,000." } },
 			{ Id = "Steady", Text = "Keep it steady and profitable", Description = "Slow growth, good sleep.",
-				Effects = { Money = 50000, Stats = { Happiness = 4 }, Story = "{name} kept the business steady and profitable." } },
+				Effects = { FreeTime = 1, Money = 50000, Stats = { Happiness = 4 }, Story = "{name} kept the business steady and profitable." } },
 			{ Id = "Staff", Text = "Hand shares to your staff", Requires = { MinMoney = 20000 }, LockHint = "Requires $20,000", Description = "Share the success.",
 				Effects = { Money = -20000, Stats = { Reputation = 10, Relationships = 6 }, Traits = { Kind = 1 }, Story = "{name} gave every employee a share of the company." } },
 		},
@@ -169,7 +169,7 @@ return {
 		Once = true, Boost = { Flags = { Leader = 3, SavedPark = 3 }, Stats = { Reputation = { Min = 60, Multiplier = 2 } } },
 		Choices = {
 			{ Id = "Run", Text = "Run for council", Description = "Campaign hard.",
-				Effects = { Stats = { Health = -2 }, Story = "{name} ran for the local council.",
+				Effects = { FreeTime = -1, Stats = { Health = -2 }, Story = "{name} ran for the local council.",
 					Outcomes = { { Chance = 0.5, Stats = { Reputation = 10, Popularity = 8 }, Flags = { "Councillor" }, Story = "They won by a landslide!" }, { Chance = 0.5, Stats = { Happiness = -4, Reputation = 3 }, Story = "They lost narrowly, but earned a lot of respect." } } } },
 			{ Id = "Volunteer", Text = "Volunteer behind the scenes", Description = "Quiet impact.",
 				Effects = { Stats = { Reputation = 5, Relationships = 4 }, Story = "{name} volunteered every weekend." } },

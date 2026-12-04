@@ -242,6 +242,14 @@ local function newInstance(className: string, name: string?)
 		props.CastShadow = true
 	elseif className == "Model" then
 		props.WorldPivot = nil
+	elseif className == "Sound" then
+		-- Sounds "load" at once here, like a sound that is already cached.
+		props.Volume = 0.5
+		props.TimePosition = 0
+		props.Looped = false
+		props.Playing = false
+		props.IsLoaded = true
+		props.PlaybackRegionsEnabled = false
 	end
 	local inst = { _children = {}, _props = props, _events = {}, _signals = {}, _attrs = {}, _tags = {} }
 	local parent = nil
@@ -645,9 +653,17 @@ function Instance:GetPlayingAnimationTracks()
 end
 function Instance:Play()
 	rawset(self, "IsPlaying", true)
+	if rawget(self, "_props").ClassName == "Sound" then
+		self.Playing = true
+		rawset(self, "Plays", (rawget(self, "Plays") or 0) + 1)
+		rawset(self, "PlayedFrom", self.TimePosition)
+	end
 end
 function Instance:Stop()
 	rawset(self, "IsPlaying", false)
+	if rawget(self, "_props").ClassName == "Sound" then
+		self.Playing = false
+	end
 end
 function Instance:Emit(count)
 	rawset(self, "Emitted", (rawget(self, "Emitted") or 0) + (count or 1))
@@ -927,6 +943,18 @@ function Harness.new(options)
 		},
 		Lighting = Lighting,
 		SoundService = SoundService,
+		ContentProvider = {
+			Preloaded = {}, -- every content id asked for, in order
+			PreloadAsync = function(cp, list, callback)
+				for _, item in ipairs(list) do
+					local id = if type(item) == "string" then item else item.SoundId
+					table.insert(cp.Preloaded, id)
+					if callback then
+						callback(id, FakeEnum.AssetFetchStatus.Success)
+					end
+				end
+			end,
+		},
 		TweenService = {
 			Create = function(_, inst, _info, props)
 				local tween = { PlaybackState = FakeEnum.PlaybackState.Begin, Completed = fakeEvent() }

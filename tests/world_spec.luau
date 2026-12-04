@@ -135,8 +135,9 @@ return function(H)
 		for _, loop in ipairs(World.WalkLoops) do
 			ok(NPCs.ById[loop.Walker], "walker " .. loop.Walker)
 		end
-		for career in pairs(Careers.Info) do
-			ok(World.WorkplaceOf[career], "every career has a workplace: " .. career)
+		for career, info in pairs(Careers.Info) do
+			ok(World.WorkplaceOf[career] or info.NoWorkplace, "every career has a workplace: " .. career)
+			ok(not (info.NoWorkplace and World.WorkplaceOf[career]), career .. " has no workplace, as marked")
 		end
 		for _, archetype in ipairs({ "Luxury", "Family", "Fame", "Career", "Genius", "Health", "Hero", "Content", "Adventure", "Difficult", "Lonely" }) do
 			ok(World.ShowcaseShot(archetype), "showcase shot for " .. archetype)

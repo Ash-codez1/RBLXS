@@ -20,9 +20,9 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 | 8 | **Lifeville, the 3D town**: 9 districts that open as you grow, 55 things to do, 34 townspeople, your own home, day & night, Life Reveal flyovers | ✅ Done |
 | 9 | **Extras**: 50 achievements (7 secret) + Roblox badges, daily rewards & streaks, daily/weekly challenges, Memory Stars, rebirth, leaderboards, profiles, safe trading, tutorial, help, notifications inbox | ✅ Done |
 | 10 | **Saving & security**: session-locked saves, safe loading and shutdown, all-or-nothing changes, crash-safe trades, safe purchases, anti-exploit checks, request limits, privacy, data deletion | ✅ Done |
-| 11 | Full testing, bug fixing, mobile & multiplayer play-tests, performance, animation polish | ⏳ Next |
+| 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time. Still to come: stress tests, performance, animation polish | 🔧 In progress |
 
-**273 automated tests pass** (`lune run tests/run.luau`). They include:
+**328 automated tests pass** (`lune run tests/run.luau`). They include:
 - a simulation of 400 random lives from age 5 to 85;
 - a full life played through the real UI;
 - UI click-throughs on desktop, phone portrait, phone landscape and gamepad;
@@ -31,9 +31,58 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 - the generated town (layout, budgets, every spot and person in place) and walking it as a player: prompts, the server's checks, the map, day and night, doors, traffic, homes and the Life Reveal flyover;
 - achievements, badges, daily streaks, challenges, Memory Stars, rebirth, leaderboards, profiles and a two-player trade through the real UI;
 - saving: a real playthrough saved and loaded again on another server, session locks between servers, crashed servers, failed and oversized saves, shutdowns, and saves from older and newer versions;
-- security: five players at once only ever changing their own data, garbage and other players' ids sent to every remote, request spam, privacy settings, Life Circle and city-event loopholes, trades interrupted at every step (including a server crash just before and just after the commit), and data deletion.
+- security: five players at once only ever changing their own data, garbage and other players' ids sent to every remote, request spam, privacy settings, Life Circle and city-event loopholes, trades interrupted at every step (including a server crash just before and just after the commit), and data deletion;
+- Phase 11: every fix found in testing; screen layouts on phones, tablets and PC (nothing overlapping or off screen); sound and music on every screen; friends' Life Reveals and what privacy settings hide from them; the criminal path (arrest rates, prison, ways out, endings); and free time.
 
 Nothing has been play-tested inside Roblox Studio yet; see §4.
+
+### Testing, polish and new features (Phase 11, in progress)
+
+New in Phase 11:
+- **🔊 Sound and music:** original sound effects, four music tracks, Lifeville ambience and a busker's song, all made by a script in this project (no samples). They need a one-time upload to Roblox; see §3, "Adding the sound".
+- **🔮 Friends' Life Reveals:** when someone in your Life Circle finishes a stage or a whole life, a card asks if you want to watch ("Eve just had a Life Reveal… Watch it?").
+  - **Watch** plays their reveal, with their reveal effect from the shop if they have one. For a stage, it shows their most likely futures and any plot twist. For a finished life, it shows their ending title, their career and what came true.
+  - **Compare with mine** puts both lives side by side. The comparison now includes **how you each got here**: your biggest choices, strongest traits and achievements.
+  - Privacy settings decide what's shared, and circle members count as friends. Stage reveals need *My Life Reveals*, finished lives need *My past lives*, and net worth and happiness need *My life stats*. The server only sends a friend what they're allowed to see.
+- **🦹 A criminal path**, the "criminal" from the brief's list of futures:
+  - A young adult who fell in with the wrong crowd, or has a rebellious past, can be asked to join a crew. Crime then becomes their career: heists and cons that pay well, with no violence.
+  - **Crime rarely ends well.** Every year there is a chance of being caught. It starts at about 5%, rises as you climb the ranks and drops if you're clever. Risky jobs can also go wrong on the spot.
+  - Getting caught means prison and a criminal record. You lose your job and 60% of your money, your reputation and happiness drop, and so does every bond.
+  - **Ways out:** quit (or try "one last job"), warn the museum, take a second chance as a security expert, or visit schools to help young people avoid your mistakes. The old crew may call again later.
+  - There are three new endings, **The Mastermind** (never caught), **The Jailbird** and **The Reformed Rogue**, each with a secret achievement.
+  - Choice cards warn "🚓 Risk of arrest", and the Future panel shows your yearly risk of being caught.
+- **⏳ Free time:** you usually get 2 actions between decisions.
+  - A busy choice leaves you just 1 before the next decision. There are 22 of them, such as studying every day, overtime, a new baby or a world tour.
+  - A relaxed choice gives you 3. There are 9, such as a beach day, a holiday or retiring.
+  - Career/School focus takes one away (never below 1).
+  - Choice cards show "⏳ Less free time" or "🌴 More free time", and the People panel says why.
+
+Fixed and polished (each fix has a test that fails on the old behaviour):
+- **Gamepad:**
+  - Every screen and panel selects one of its own controls.
+  - The selection survives rebuilds and goes back to the button that opened a panel when it closes.
+  - Reveals keep the selection on Skip, Y answers city-event cards, and B leaves Lifeville.
+- **Touch:**
+  - The tutorial tip in Lifeville stays clear of the thumbstick and jump button.
+  - Upright phones show the occupation line in the HUD.
+  - Small phones with a bigger UI scale still fit every HUD button.
+- **Multiplayer:**
+  - Quick taps in a trade offer every item tapped, even with network lag.
+  - A stage reveal that arrives during a Group Life Reveal plays afterwards.
+  - Life Circle cooldown timers and group vote rollback are fixed.
+- **Everything else:**
+  - Lifeville walkers keep walking past Roblox's 8-second `MoveTo` limit.
+  - Replaying the tutorial works when the server replies slowly.
+  - The final Life Reveal shows how happy the life was.
+  - Settings changed before the saved copy arrives are no longer reset.
+  - The menu coin badge, the shop's Get Coins button, the reveal flyover and Life History replays are fixed.
+
+New testing tools:
+- A GUI layout engine (`tests/gui_layout.luau`) checks that nothing overlaps or runs off the screen on phones, tablets and PC.
+- The tests can add network lag between client and server, and `Destroy` and `MoveTo` behave as they do in Roblox.
+- The new tests for friends' reveals, crime and free time were checked by breaking the code on purpose in 20 different ways (mutation testing). Each broken version made at least one test fail.
+
+Still to come in Phase 11: random-click tests through every screen, an 8-player stress test, leak checks, a full session through every system with a rejoin, measured performance work and animation polish.
 
 ### Saving and security (Phase 10)
 
@@ -113,9 +162,9 @@ It removes their save and their leaderboard entries. The trade ledger never stor
 
 ### Achievements, rewards, leaderboards and trading (Phase 9)
 
-- **🏆 Achievements** (main menu): 50 achievements in 9 categories.
+- **🏆 Achievements** (main menu): 53 achievements in 9 categories.
   - They cover lives, careers, family, wealth, the Life Reveal, Lifeville, friends and collecting. Each shows a progress bar and pays Coins once.
-  - **7 are secret:** they show "???" and a hint until you unlock them (for example, a wish at the fountain at night).
+  - **10 are secret:** they show "???" and a hint until you unlock them (for example, a wish at the fountain at night).
   - Progress comes from what you actually do, recorded on the server. **Roblox badges** are optional: paste badge ids into `Shared › Data › Badges` (see §3).
 - **🎁 Daily rewards and login streaks:**
   - Claim once per day (UTC, from the server clock) for 20 → 150 Coins over a 7-day cycle.
@@ -167,9 +216,9 @@ It removes their save and their leaderboard entries. The trade ledger never stor
   - Downtown and the harbour open at 13, the university and Career Row at 19, and the Sunset Club at 61.
   - Until then a shimmering wall with a sign says when each one opens. The wall is only on your screen, and the server checks as well.
 - **Buildings you can walk into**, with sliding doors, furnished rooms, and chairs and benches you can sit on.
-- **55 things to do** (press **E**, tap, or press **X** on a gamepad). Each action uses one of your **2 actions between decisions**, the same allowance as the People panel, so nothing can be farmed:
+- **55 things to do** (press **E**, tap, or press **X** on a gamepad). Each action uses one of your **actions between decisions** (usually 2; see *Free time* in Phase 11), the same allowance as the People panel, so nothing can be farmed:
   - study, read, play football, lectures (if you have a university place), evening classes, runs, workouts, feeding the ducks, family picnics, check-ups, volunteering, eating out, chatting in the café, the arcade, films, shows, open-mic night, fishing, swimming, and a trip abroad (which makes you a Traveller);
-  - **work an extra shift** at your own workplace (every career has one) for part of your salary and some Career Success;
+  - **work an extra shift** at your own workplace (every career has one except crime) for part of your salary and some Career Success;
   - shortcuts: the boutique opens the shop, the bank opens your money, the Hall of Lives lets you choose a life, and the notice board opens the map.
   - Before anything happens, the server checks where you're standing, your age, job, university place, money and unlocks.
 - **28 townspeople to talk to**, plus 6 who walk round town. They include the mayor, teachers, a professor, a doctor and nurse, a waiter, a stylist, a judge and a harbour master.
@@ -201,6 +250,7 @@ Every player always has their **own independent life**. Multiplayer adds things 
   - Group decisions don't use up a turn or age anyone.
   - Your friends' characters join your People list, and the shared moment shows up in your Final Reveal.
 - **🔮 Group Life Reveal:** everyone watches each member's predicted futures, then a **"most likely to…"** board. Privacy settings still apply, and circle members count as friends.
+- **📣 Friends' reveals** (Phase 11): when a circle member finishes a stage or a life, you can watch their reveal and compare it with yours.
 - **⚖️ Compare:** side-by-side futures, stats, net worth and **homes & cars** with anyone whose privacy allows it.
 - **🎪 City events:** every 8 minutes the whole server is invited to something (festival, marathon, free concert, market frenzy…). Join or skip; joiners share one city-wide outcome, applied to their own lives.
 
@@ -273,7 +323,7 @@ The reveal shows the odds before and after; on average, setbacks cut the top fut
 - the people in your life, a net worth count-up, and your career and education;
 - achievements, greatest moments and biggest regrets;
 - what was predicted vs. what came true;
-- your **ending title**, chosen from 23 by what actually happened (The Space Explorer, The Billionaire, The Family Legend, The Celebrity, The Comeback Kid, The Unknown Legend, The Unlucky One, The Quiet Life…), plus coins.
+- your **ending title**, chosen from 27 by what actually happened (The Space Explorer, The Billionaire, The Mastermind, The Family Legend, The Celebrity, The Comeback Kid, The Reformed Rogue, The Unknown Legend, The Unlucky One, The Quiet Life…), plus coins.
 
 It ends by asking *"What if you had chosen differently?"*, with **Live Again**, **Life History** and **Main Menu** buttons.
 
@@ -287,8 +337,8 @@ It ends by asking *"What if you had chosen differently?"*, with **Live Again**, 
   - Bonds fade each year unless you make time for people.
   - Close bonds raise Happiness and pull the Relationships stat up; being alone after 25 hurts.
   - A partner bond below 15 can end the relationship, and ending a marriage costs money too.
-- **👥 People panel:** you get **2 actions between decisions**: *Spend time*, *Give a gift* (the cost scales with age) or *Talk* (sometimes a heart-to-heart). There are also *Meet new friends* and, from 18, *Look for love*. Chance-based actions use the life's seeded RNG, so retrying can't reroll them.
-- **🎯 Lifestyle focus:** Balanced, Career/School, Family, Health, Social or Save Money. It applies every simulated year; for example, Career focus means faster promotions and fading bonds, and Family focus means growing bonds and a slower career.
+- **👥 People panel:** you usually get **2 actions between decisions** (1 after a busy choice, 3 after a relaxed one; the panel says why): *Spend time*, *Give a gift* (the cost scales with age) or *Talk* (sometimes a heart-to-heart). There are also *Meet new friends* and, from 18, *Look for love*. Chance-based actions use the life's seeded RNG, so retrying can't reroll them.
+- **🎯 Lifestyle focus:** Balanced, Career/School, Family, Health, Social or Save Money. It applies every simulated year; for example, Career focus means faster promotions, fading bonds and one less action of free time, and Family focus means growing bonds and a slower career.
 - **💰 Money panel:**
   - Net worth (cash + investments + property − debt) and this year's budget line by line. It uses `Shared/Util/Budget`, the same maths the server runs.
   - Invest or withdraw from age 18. Markets average about 6% a year with swings, and crash 5% of the time.
@@ -302,7 +352,7 @@ It ends by asking *"What if you had chosen differently?"*, with **Live Again**, 
 |---|---|---|---|---|
 | Childhood | 5–12 | 6 | 11 | first friends, clubs, hidden talents, pocket money |
 | Teenage Years | 13–18 | 7 | 14 | friend groups, exams, first job, crushes, going viral, subjects, university plans |
-| Young Adulthood | 19–25 | 7 | 17 | university or work or travel, graduation, **career choice** (professional, creative, business or service), moving out, love |
+| Young Adulthood | 19–25 | 7 | 18 | university or work or travel, graduation, **career choice** (professional, creative, business or service), moving out, love, an offer from a crew |
 | Adulthood | 26–40 | 7 | 18 (+ multi-stage) | promotions, marriage, children, buying homes, investing, career crossroads, job-specific dramas, **astronaut** |
 | Middle Age | 41–60 | 6 | 15 | running a business, raising teens, old regrets, dreams, health, wealth, divorce or late love |
 | Retirement | 61–85 | 5 | 10 | retiring (or not), grandchildren, giving back, legacy, looking back |
@@ -315,15 +365,15 @@ Between decisions, years pass:
 - Strong performers can be promoted automatically.
 - Health declines after 50.
 
-**Multi-stage "Life & Work" scenarios (28):** there is a dilemma for every career, such as a police stakeout, a teacher's struggling student, a chef facing a food critic, a startup pitch, an emergency in orbit and an esports world final. There are also relationship moments (a best friend's wedding, growing apart, work vs. family, lonely evenings, saying goodbye to a parent) and a mortgage-debt dilemma.
+**Multi-stage "Life & Work" scenarios (34):** there is a dilemma for every career, such as a police stakeout, a teacher's struggling student, a chef facing a food critic, a startup pitch, an emergency in orbit and an esports world final. There are also relationship moments (a best friend's wedding, growing apart, work vs. family, lonely evenings, saying goodbye to a parent), a mortgage-debt dilemma, and six for the criminal path (a museum heist, a fake painting, going straight, a second chance, the old crew calling, and a familiar face on the security cameras).
 
 After each decision there is a 28% chance of a **random life event**. There are 43 of them, rated Common, Uncommon, Rare or Legendary, and each is gated by your real situation: you can only be laid off if you have a job, and twins need a marriage. Legendary events, like a lottery win or a call from the space agency, happen in only a small fraction of lives.
 
 Results from the 400-life simulation with random choices:
-- 84 of 85 scenarios and 33 of 34 events appeared. The exception is the astronaut path, which needs a legendary event.
-- 19 different careers were reached.
-- Saves stay under 10 KB.
-- About 48% of lives ended owning a home and 12% as millionaires.
+- 117 of 120 scenarios and 41 of 43 events appeared. The missing ones are rare paths: the astronaut path needs a legendary event, and the pro gamer's world final needs a career that random choices rarely reach.
+- 21 of the 23 careers were reached, and 22 of the 27 endings, including The Jailbird (4 lives) and The Reformed Rogue (13).
+- A player's whole save stays under 90 KB after 400 lives, with 30 of them in Life History. Roblox allows 4 MB.
+- About 37% of lives ended owning a home and 11% as millionaires.
 
 ---
 
@@ -334,14 +384,14 @@ ReplicatedStorage
 └─ Shared                              Folder
    ├─ Config                           ModuleScript   constants, credits, loading tips
    ├─ Data                             Folder
-   │  ├─ Achievements                  ModuleScript   50 achievements (progress rules, rewards, secrets)
+   │  ├─ Achievements                  ModuleScript   53 achievements (progress rules, rewards, secrets)
    │  ├─ Assets                        ModuleScript   homes/cars you can buy in a life
    │  ├─ Badges                        ModuleScript   optional Roblox badge ids (paste yours, see §3)
    │  ├─ Catalog                       ModuleScript   81 shop cosmetics, slots, rarities, search, tradability
    │  ├─ Challenges                    ModuleScript   daily and weekly challenge pools
    │  ├─ Collectibles                  ModuleScript   the 20 Memory Stars
    │  ├─ Lifestyle                     ModuleScript   lifestyle focus options
-   │  ├─ Careers                       ModuleScript   21 careers, salaries, level titles, education
+   │  ├─ Careers                       ModuleScript   23 careers, salaries, level titles, education, arrest risk
    │  ├─ DataTemplate                  ModuleScript   save schema, new life, migrations
    │  ├─ Leaderboards                  ModuleScript   the 5 leaderboards
    │  ├─ Legacy                        ModuleScript   rebirth perks
@@ -349,7 +399,8 @@ ReplicatedStorage
    │  ├─ Monetisation                  ModuleScript   game pass + developer product ids (paste yours, see §3)
    │  ├─ NamePool                      ModuleScript   names for the "Random" button
    │  ├─ NPCs                          ModuleScript   Lifeville's townspeople: looks, lines, options
-   │  ├─ SoundIds                      ModuleScript   audio asset ids (fill in, see §3)
+   │  ├─ SoundIds                      ModuleScript   audio asset ids (paste the six upload ids, see §3)
+   │  ├─ SoundSheet                    ModuleScript   where each sound sits in the two sound sheets (generated)
    │  ├─ StatDefinitions               ModuleScript   the 8 stats
    │  ├─ Traits                        ModuleScript   13 personality traits
    │  ├─ World                         ModuleScript   districts, unlock ages, workplaces, flyover shots, day clock
@@ -473,10 +524,12 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
    - **Short term:** stat changes, with diminishing returns near 0 and 100 and trait multipliers on gains.
    - **Long term:** flags (which unlock or close off later scenarios and choices) and traits (which make related gains worth more later).
    - It also updates money, the story log and the decision log.
-5. **Years pass** (`Lib/Yearly`): income, rent, children's costs, pension, career years, automatic promotions and ageing.
+   - **Free time:** a choice tagged `FreeTime = -1` or `1` is saved as `life.FreeTime`. `Shared/Util/People.FreeTime` reads it, together with the lifestyle focus, to work out how many actions you get before the next decision. The server's `Lib/Actions` and the client's People and Explore panels all use that one function.
+5. **Years pass** (`Lib/Yearly`): income, rent, children's costs, pension, career years, automatic promotions and ageing. A crime career also rolls each year for an arrest: `Careers.ArrestChance` gives the odds, and `Consequences.Arrest` applies the prison sentence. Scenario outcomes with `Arrest = true` use the same function.
 6. **Random events** (`Lib/RandomEvents`) may then fire. The outcome card shows what changed, and an event card follows if one happened.
 7. Chance rolls use a per-life server seed plus the decision count, so leaving and rejoining can't reroll a bad outcome.
 8. After the last decision of a stage, the stats are snapshotted into `life.Reveals` and `StageCompleted` fires. This is where Life Reveal plugs in during Phase 5.
+9. **Friends' reveals:** `PartyService` listens to `StageCompleted` and `LifeCompleted`. For each other member of the player's Life Circle, it builds the moment that member may see (`SettingsService.CanView` for each part) and sends it with the `FriendMoment` remote. On their side, `PartyController` shows the card, `RevealController.PlayFriend` plays it, and **Compare with mine** opens `FutureController`'s compare view. That view gets both lives' key choices, traits and achievements from `Lib/Reveal`'s card, which is also privacy-checked.
 
 **Branching between stages.** Choices set *flags* (Athlete, MusicTalent, PlanUni, Cheater…) and *traits* (Studious, Kind…). Later scenarios and choices use `Requires` to test flags, traits, stats, money, career, education, relationship status, children and assets. Examples:
 - A childhood swimmer can beat the bully in a race.
@@ -518,9 +571,7 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
 
 ## 3. Things you need to add in Studio
 
-- **Sounds and music:** paste asset ids you have rights to (Toolbox → Audio) into `Shared/Data/SoundIds`. Empty ids are skipped, so the game is silent until then. The volume settings already control them.
-  - For Lifeville: `WorldMusic` (while exploring), one ambient loop per kind of district (`AmbientPlaza`, `AmbientSchool`, `AmbientPark`, `AmbientResidential`, `AmbientHospital`, `AmbientCity`, `AmbientHarbour`), `AmbientNight`, and `BuskerMusic` (heard near the busker in the Plaza).
-  - `Splash` (the wishing fountain) already works: it uses a sound built into Roblox.
+- **Sound and music:** the game comes with its own sounds, in six files you upload once. The steps are under "Adding the sound" below. Until then the game is silent, except for `Splash` (the wishing fountain), which uses a sound built into Roblox.
 - **Animations:** the townspeople use Roblox's default character animations (idle, walk, wave, point, dance), so there's nothing to add.
 - **Roblox badges (optional):** the game works without them.
   1. Creator Dashboard → your experience → **Associated Items → Badges** → Create a Badge. Roblox limits how many free badges you can create per day.
@@ -538,6 +589,35 @@ rojo build default.project.json -o build/ChooseYourLife.rbxlx
   3. Copy each id into `ReplicatedStorage › Shared › Data › Monetisation` (`Id = 0` → your id).
   The **Get Coins** button and the VIP offers appear once at least one id is set. Names shown in-game come from that file, and prices come from Roblox.
 
+### Adding the sound
+
+Every sound effect, all four music tracks and the Lifeville ambience are original. They were made from scratch by a script (`tools/audio/make_audio.py`, no samples), so you are free to use them. They are in the project's `audio/` folder as six files. Roblox only plays sounds that have been uploaded to it, so upload these six once and paste their ids into the game:
+
+| File (in `audio/`) | What's in it | Its id goes in `SoundIds` as |
+|---|---|---|
+| `cyl_sfx.ogg` | all 9 sound effects (click, select, confirm, locked, good/bad outcome, age up, stage complete, notification), one after another | `SfxSheet` |
+| `cyl_ambience.ogg` | the 8 ambience loops (plaza, school, park, Oak Street, hospital, city, harbour, night) and the busker's guitar song | `AmbienceSheet` |
+| `cyl_music_menu.ogg` | menu music (46 s loop) | `MenuMusic` |
+| `cyl_music_game.ogg` | music while you make decisions (49 s loop) | `GameMusic` |
+| `cyl_music_world.ogg` | music while you explore Lifeville (34 s loop) | `WorldMusic` |
+| `cyl_music_reveal.ogg` | music for the Life Reveals (55 s loop) | `RevealMusic` |
+
+The effects and the ambience are each packed into one file (a "sheet"), which keeps it to six uploads. `Shared/Data/SoundSheet` records where each sound starts and ends, and the game plays just that part.
+
+1. In Studio, open your game. If you haven't published it yet, use **File → Publish to Roblox** first, because uploads belong to a published game's owner.
+2. Open the **Asset Manager** (**View → Asset Manager**; newer Studio versions have it in the **Window** menu).
+3. Click **Import**, select the six `.ogg` files from the project's `audio` folder, and confirm. Wait for each one to get a green check mark.
+4. In the Asset Manager's **Audio** folder, right-click a sound, choose **Copy Asset ID**, and paste it into `ReplicatedStorage › Shared › Data › SoundIds` on that file's line from the table: `SfxSheet = "rbxassetid://` + the id + `",`. Do the same for all six. If you use Rojo, edit `src/shared/Data/SoundIds.luau` instead, so the ids are saved in the project.
+5. Press **Play**. You should hear the menu music, a soft click on every button, a chime when you confirm a choice, the decision music during a life, the reveal music during a Life Reveal, and the walking music, district sounds and the busker in Lifeville. The **Music** and **Sound effects** sliders in Settings control them.
+
+Good to know:
+- **Upload limits.** Roblox limits how many audio files you can import every 30 days. Its docs currently say 100 without ID verification and 2,000 with it; older pages say 10 and 100. Six files fit either way.
+- **Group games.** An uploaded sound is private: it plays in games owned by whoever uploaded it. If your game belongs to a group, the sounds must belong to, or be shared with, that group. If a sound stays silent in the published game, open it on the Creator Hub (**Creations → Development Items → Audio**) and check its permissions.
+- **Replacing a sound.** To use a different sound for something, put that sound's id on its own line in `SoundIds` (for example `Click = "rbxassetid://…"`, or `AmbientPark`). An id there wins over the sheet.
+- **Changing the sounds.** Edit `tools/audio/make_audio.py` and run `python3 tools/audio/make_audio.py` from the project folder. It needs Python 3 with numpy, and ffmpeg. It rewrites the six files and `SoundSheet`. Upload the files that changed again and update their ids.
+- **Not heard yet.** I checked the sounds by measuring them (levels, no clipping, loops that join without a click, nothing harsh at high frequencies) and by looking at their spectrograms. I couldn't listen to them, and they haven't been played inside Roblox yet. Listen in Studio and replace anything you don't like.
+- **Sheets in Roblox.** The sheets use Roblox's `PlaybackRegion` and `LoopRegion`. Developers have reported bugs in those, so the game also protects itself: it waits for a sheet to load before playing it, stops each effect at the end of its part, and puts an ambience loop back if it ever runs past its part.
+
 ---
 
 ## 4. Testing
@@ -553,6 +633,10 @@ selene src
 To run only some parts (quicker), name their spec files: `lune run tests/only.luau save_spec security_spec`.
 
 Tests run the **real** `src/` files outside Roblox using [Lune](https://lune-org.github.io) and a fake Roblox API (`tests/harness.luau`). The client tests boot the real client against a real server harness, with remotes bridged and data deep-copied. They then click through the loading screen, menu, name entry, a whole life, the stats panel, settings, credits, save slots and delete confirmation, the shop (search, tabs, previews, buying, VIP, coin packs) and My Items. This runs at desktop, phone-portrait, phone-landscape (including rotating mid-decision) and gamepad layouts, and the tests fail on any script error.
+
+The layout tests (`tests/mobile_spec.luau`) use `tests/gui_layout.luau`, which works out where every element lands on screen the way Roblox's layout engine does (sizes, positions, UIScale, padding, list and grid layouts, automatic sizes, scrolling and clipping). That lets them tap the button that's really on top at that spot, and check that nothing overlaps or runs off the screen on each device. Text sizes are estimated, so the real look still needs a check in Studio.
+
+The sound tests (`tests/audio_spec.luau`) check that every sound the game plays has a place in the sound sheets and that the `.ogg` files are in the project. They also check which music plays on each screen and that the volume sliders work.
 
 The saving and security tests use a mock DataStore that behaves like Roblox's: the same limits on keys and sizes, slow calls, injected failures, and update functions that may run twice. They run several simulated servers over the same stores to act out crashes and handovers.
 

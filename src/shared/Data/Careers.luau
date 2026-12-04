@@ -6,6 +6,12 @@
 	Each career has 5 levels. Salary at level L = Salary × (1 + 0.3 × (L − 1)).
 	Special careers (Astronaut, ProGamer) are only reachable through rare
 	branches.
+
+	Crime: a Criminal career pays, but every year there's a chance of being
+	caught (Careers.ArrestChance; Lib/Yearly rolls it). An arrest ends the
+	career, takes most of the money and goes on the record. The way out is
+	going straight, e.g. as a SecurityExpert ("you know how thieves think").
+	Criminals have no Lifeville workplace (NoWorkplace): no extra shifts.
 ]]
 
 local Careers = {}
@@ -32,6 +38,9 @@ Careers.Info = {
 	RealEstate = { Icon = "🏘️", Salary = 50000, Category = "Business", Levels = { "Estate Agent", "Property Investor", "Property Developer", "Property Mogul", "Real Estate Tycoon" } },
 	Tradesperson = { Icon = "🔧", Salary = 32000, Category = "Trades", Levels = { "Apprentice", "Electrician", "Senior Electrician", "Contractor", "Firm Owner" } },
 	ShopAssistant = { Icon = "🛒", Salary = 22000, Category = "Retail", Levels = { "Shop Assistant", "Supervisor", "Assistant Manager", "Store Manager", "Area Manager" } },
+	SecurityExpert = { Icon = "🛡️", Salary = 44000, Category = "Public Service", Levels = { "Security Guard", "Security Specialist", "Security Consultant", "Head of Security", "Security Legend" } },
+	-- Crime (it rarely ends well)
+	Criminal = { Icon = "🦹", Salary = 36000, Category = "Crime", ArrestRisk = 0.05, NoWorkplace = true, Levels = { "Small-Time Crook", "Con Artist", "Master Thief", "Crime Boss", "Criminal Mastermind" } },
 	-- Special careers
 	Astronaut = { Icon = "🚀", Salary = 120000, Category = "Special", Special = true, Levels = { "Astronaut Candidate", "Astronaut", "Mission Specialist", "Mission Commander", "Space Legend" } },
 	ProGamer = { Icon = "🎮", Salary = 40000, Category = "Special", Special = true, Levels = { "Amateur Pro", "Pro Gamer", "Team Captain", "World Champion", "Esports Legend" } },
@@ -52,6 +61,16 @@ function Careers.SalaryAt(id: string, level: number): number
 		return 0
 	end
 	return math.floor(info.Salary * (1 + 0.3 * (math.clamp(level, 1, Careers.MaxLevel) - 1)))
+end
+
+-- The chance each year that a crime career ends in an arrest (0 for honest
+-- careers). Bigger jobs higher up mean more risk; a sharp mind helps a little.
+function Careers.ArrestChance(id: string, level: number, intelligence: number): number
+	local info = Careers.Info[id]
+	if not info or not info.ArrestRisk then
+		return 0
+	end
+	return math.clamp(info.ArrestRisk + 0.012 * (math.clamp(level, 1, Careers.MaxLevel) - 1) - math.max(0, intelligence - 50) / 2500, 0.02, 0.2)
 end
 
 function Careers.TitleAt(id: string, level: number): string

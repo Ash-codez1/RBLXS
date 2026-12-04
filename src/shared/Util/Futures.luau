@@ -16,6 +16,7 @@
 	  suite to check that predictions are genuinely predictive.
 
 	Futures.Headline(predictions) -> headline, warning?
+	Futures.HeadlineAbout(predictions, name) -> the same, about someone else
 	Futures.Archetype(predictions) -> "Luxury" | "Family" | "Fame" | ...
 ]]
 
@@ -28,17 +29,17 @@ local Futures = {}
 Futures.FinalAge = 85
 
 Futures.Info = {
-	Millionaire = { Icon = "💰", Title = "Millionaire", Archetype = "Luxury", Positive = true, Headline = "Your decisions suggest you could become a millionaire." },
-	Career = { Icon = "💼", Title = "Top of your field", Archetype = "Career", Positive = true, Headline = "You're on track for a hugely successful career." },
-	Family = { Icon = "👨‍👩‍👧", Title = "Happy family", Archetype = "Family", Positive = true, Headline = "Your future suggests a warm, happy family life." },
-	Fame = { Icon = "🌟", Title = "Famous", Archetype = "Fame", Positive = true, Headline = "You're on the path to becoming a famous celebrity." },
-	Genius = { Icon = "🧠", Title = "Brilliant mind", Archetype = "Genius", Positive = true, Headline = "Your mind could take you to extraordinary places." },
-	Healthy = { Icon = "💪", Title = "Long, healthy life", Archetype = "Health", Positive = true, Headline = "You're on course for a long and healthy life." },
-	Respected = { Icon = "🏅", Title = "Widely respected", Archetype = "Hero", Positive = true, Headline = "People are going to look up to you." },
-	Content = { Icon = "😊", Title = "Truly happy", Archetype = "Content", Positive = true, Headline = "Your choices point towards a genuinely happy life." },
-	Adventurer = { Icon = "🧭", Title = "Adventurer", Archetype = "Adventure", Positive = true, Headline = "A life of adventure is calling you." },
-	Struggling = { Icon = "🌧️", Title = "Hard times", Archetype = "Difficult", Positive = false, Headline = "Your financial decisions could put your future at risk." },
-	Lonely = { Icon = "🪑", Title = "Lonely later life", Archetype = "Lonely", Positive = false, Headline = "You could end up lonely if you're not careful." },
+	Millionaire = { Icon = "💰", Title = "Millionaire", Archetype = "Luxury", Positive = true, Headline = "Your decisions suggest you could become a millionaire.", Them = "could become a millionaire." },
+	Career = { Icon = "💼", Title = "Top of your field", Archetype = "Career", Positive = true, Headline = "You're on track for a hugely successful career.", Them = "is on track for a hugely successful career." },
+	Family = { Icon = "👨‍👩‍👧", Title = "Happy family", Archetype = "Family", Positive = true, Headline = "Your future suggests a warm, happy family life.", Them = "is heading for a warm, happy family life." },
+	Fame = { Icon = "🌟", Title = "Famous", Archetype = "Fame", Positive = true, Headline = "You're on the path to becoming a famous celebrity.", Them = "is on the path to becoming a famous celebrity." },
+	Genius = { Icon = "🧠", Title = "Brilliant mind", Archetype = "Genius", Positive = true, Headline = "Your mind could take you to extraordinary places.", Them = "has a mind that could go to extraordinary places." },
+	Healthy = { Icon = "💪", Title = "Long, healthy life", Archetype = "Health", Positive = true, Headline = "You're on course for a long and healthy life.", Them = "is on course for a long and healthy life." },
+	Respected = { Icon = "🏅", Title = "Widely respected", Archetype = "Hero", Positive = true, Headline = "People are going to look up to you.", Them = "is going to be someone people look up to." },
+	Content = { Icon = "😊", Title = "Truly happy", Archetype = "Content", Positive = true, Headline = "Your choices point towards a genuinely happy life.", Them = "is heading for a genuinely happy life." },
+	Adventurer = { Icon = "🧭", Title = "Adventurer", Archetype = "Adventure", Positive = true, Headline = "A life of adventure is calling you.", Them = "has a life of adventure calling." },
+	Struggling = { Icon = "🌧️", Title = "Hard times", Archetype = "Difficult", Positive = false, Headline = "Your financial decisions could put your future at risk.", Them = "could be heading for hard times with money." },
+	Lonely = { Icon = "🪑", Title = "Lonely later life", Archetype = "Lonely", Positive = false, Headline = "You could end up lonely if you're not careful.", Them = "could end up lonely later in life." },
 }
 
 -- What each future means at age 85 (tuned so each is meaningful, not a given).
@@ -383,6 +384,17 @@ function Futures.Headline(predictions): (string, string?)
 		end
 	end
 	return headline, warning
+end
+
+-- The headline about someone else ("Sam could become a millionaire."), for
+-- friends' reveals.
+function Futures.HeadlineAbout(predictions, name: string): string
+	local positives = Futures.Sorted(predictions)
+	local best = positives[1]
+	if best and best.Pct >= 55 then
+		return name .. " " .. Futures.Info[best.Id].Them
+	end
+	return name .. "'s future is wide open. One big decision could change everything."
 end
 
 function Futures.Archetype(predictions): string

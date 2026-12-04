@@ -27,6 +27,7 @@ return {
 		GroupVote = {}, -- live vote tally
 		GroupEventResult = {}, -- what the group chose and what it meant for YOUR life
 		GroupReveal = {}, -- a group Life Reveal session
+		FriendMoment = {}, -- someone in your circle finished a stage or a life: watch it?
 		-- ===== City events (CityEventService), S->C =====
 		CityEvent = {}, -- a server-wide invitation
 		CityEventSummary = {}, -- how many people joined

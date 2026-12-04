@@ -5,7 +5,8 @@
 	    unemployment, children under 18, loan repayments)
 	  • investments: a market return (usually +, sometimes a crash)
 	  • career: years in role; strong performers may be promoted automatically
-	    (more likely with a Career focus)
+	    (more likely with a Career focus); a crime career may end in an arrest
+	    (Careers.ArrestChance)
 	  • lifestyle focus: small stat changes each year (Shared/Data/Lifestyle)
 	  • people: bonds fade unless maintained; close bonds lift Happiness and
 	    pull the Relationships stat toward them; loneliness hurts; a very weak
@@ -138,6 +139,11 @@ function Yearly.Advance(life, startAge: number, years: number, rng, summary)
 		investment += growInvestments(life, rng, summary)
 
 		local career = life.Career
+		local arrestChance = Careers.ArrestChance(career.Id, career.Level, life.Stats.Intelligence)
+		if arrestChance > 0 and rng:NextNumber() < arrestChance then
+			Consequences.Arrest(life, summary)
+			career = life.Career
+		end
 		if career.Id ~= "None" then
 			career.YearsInRole += 1
 			if career.YearsInRole >= Yearly.AutoPromoteYears and career.Level < Careers.MaxLevel and life.Stats.Career >= Yearly.AutoPromoteMinCareer then

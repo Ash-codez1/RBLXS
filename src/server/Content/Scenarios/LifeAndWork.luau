@@ -11,6 +11,97 @@
 local YOUNG, ADULT, MID, OLD = 3, 4, 5, 6
 
 return {
+	-- ===================== CRIME (it rarely ends well) =====================
+	-- In: Y_TheCrew, W_OldCrew. Out: arrested (W_ outcomes, or the yearly
+	-- arrest risk in Lib/Yearly), or going straight (W_Heist.Warn,
+	-- W_GoStraight, then W_SecondChance). Endings: The Mastermind, The
+	-- Jailbird, The Reformed Rogue.
+	{
+		Id = "W_Heist", Stages = { YOUNG, ADULT, MID }, Icon = "💎", Title = "The Big Heist",
+		Description = "The crew has a plan: the Lifeville Museum's famous Star Diamond, on the night of the gala. \"One night,\" they say, \"and we never have to work again.\"",
+		Once = true, Weight = 2, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Plan", Text = "Plan every detail", Description = "Months of careful planning.",
+				Effects = { Stats = { Intelligence = 3, Health = -2 }, Story = "{name} spent months planning the perfect heist.",
+					Outcomes = { { Chance = 0.5, Money = 250000, Promote = 1, Story = "It worked. The diamond vanished, and so did the crew." }, { Chance = 0.5, Arrest = true, Story = "A guard changed shifts early. Alarms. Sirens. It was over." } } } },
+			{ Id = "Rush", Text = "Do it tonight", Description = "No time like the present.",
+				Effects = { Story = "{name} went in that very night.",
+					Outcomes = { { Chance = 0.25, Money = 250000, Promote = 1, Story = "Somehow, impossibly, it worked." }, { Chance = 0.75, Arrest = true, Story = "They tripped the very first alarm. The police were waiting outside." } } } },
+			{ Id = "Out", Text = "Back out of the job", Description = "Something feels wrong.",
+				Effects = { Stats = { Happiness = 2, Career = -3 }, Story = "{name} backed out. Later they heard the museum had doubled its guards that night." } },
+			{ Id = "Warn", Text = "Warn the museum and quit crime", Description = "Go straight, for good.",
+				Effects = { Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Stats = { Reputation = 8, Happiness = 4 }, Traits = { Brave = 1 }, Story = "{name} warned the museum and walked away from crime for good." } },
+		},
+	},
+	{
+		Id = "W_Con", Stages = { YOUNG, ADULT, MID }, Icon = "🖼️", Title = "The Fake Masterpiece",
+		Description = "A rich collector is desperate for a famous painting. Your crew has a very, very good fake.",
+		Once = true, Weight = 2, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Sell", Text = "Sell them the fake", Description = "They'll never know… probably.",
+				Effects = { Story = "{name} sold the fake with a perfectly straight face.",
+					Outcomes = { { Chance = 0.6, Money = 40000, Promote = 1, Stats = { Career = 4 }, Story = "The collector hung it proudly in their hallway." }, { Chance = 0.4, Arrest = true, Story = "The collector had it checked by an expert. The police knocked the next morning." } } } },
+			{ Id = "Honest", Text = "Find them a real one, honestly", Description = "A fair deal, for once.", Requires = { MinMoney = 15000 }, LockHint = "Requires $15,000",
+				Effects = { Money = 6000, Stats = { Reputation = 4, Happiness = 2 }, Story = "{name} bought a real painting and sold it on at a fair price. Being honest felt strange, and good." } },
+			{ Id = "Refuse", Text = "Refuse: it's a step too far", Description = "Lie to their face?",
+				Effects = { Stats = { Reputation = 2, Career = -3 }, Story = "{name} refused. The crew grumbled about it for weeks." } },
+		},
+	},
+	{
+		Id = "W_GoStraight", Stages = { YOUNG, ADULT, MID }, Icon = "🚪", Title = "Time to Go Straight?",
+		Description = "Your family jumps every time your phone rings. Someone you love asks the question again: \"Is this really the life you want?\"",
+		Once = true, Weight = 1.5, Requires = { Careers = { "Criminal" } },
+		Choices = {
+			{ Id = "Quit", Text = "Quit crime for good", Description = "Start again, honestly.",
+				Effects = { Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Stats = { Happiness = 6, Reputation = 4 }, Bond = { All = 5 }, Story = "{name} walked away from the crew for good. It was the hardest and best decision of their life." } },
+			{ Id = "OneMore", Text = "One last big job, then quit", Description = "Just one more…",
+				Effects = { Story = "{name} promised themselves: one last job.",
+					Outcomes = { { Chance = 0.5, Money = 60000, Career = "None", ClearFlags = { "Criminal" }, Flags = { "Reformed" }, Story = "It went perfectly, and they really did quit." }, { Chance = 0.5, Arrest = true, Story = "It was the job that finally got them caught." } } } },
+			{ Id = "Stay", Text = "Stay in the game", Description = "This is who you are now.",
+				Effects = { Promote = 1, Stats = { Career = 3, Happiness = -3 }, Bond = { All = -4 }, Story = "{name} stayed. The money kept coming, and so did the sleepless nights." } },
+		},
+	},
+	{
+		Id = "W_SecondChance", Stages = { YOUNG, ADULT, MID, OLD }, Icon = "🛡️", Title = "A Second Chance",
+		Description = "A security company makes you an unusual offer: \"You know how thieves think. Help us stop them.\"",
+		Once = true, Weight = 2.5, Requires = { AnyFlags = { "Jailed", "Reformed" }, NotCareers = { "Criminal", "SecurityExpert" }, NotFlags = { "Retired" } },
+		Choices = {
+			{ Id = "Accept", Text = "Use your skills for good", Description = "Catch thieves instead.",
+				Effects = { Career = "SecurityExpert", Flags = { "Reformed", "Redeemed" }, Stats = { Reputation = 8, Happiness = 5, Career = 4 }, Story = "{name} became the one who stops the thieves. Their old crew was not impressed." } },
+			{ Id = "Mentor", Text = "Help young people avoid your mistakes", Description = "Tell your story in schools.",
+				Effects = { Flags = { "Reformed", "Redeemed" }, Stats = { Reputation = 10, Happiness = 6, Relationships = 4 }, Traits = { Kind = 1 }, Story = "{name} started visiting schools to talk about the choices that had cost them so much." } },
+			{ Id = "Decline", Text = "Turn it down", Description = "You'd rather forget all that.",
+				Effects = { Stats = { Career = -2 }, Story = "{name} turned the offer down." } },
+		},
+	},
+	{
+		Id = "W_OldCrew", Stages = { ADULT, MID }, Icon = "📞", Title = "The Old Crew Calls",
+		Description = "Your old crew is back in town, and they're planning something big. \"We need you,\" they say. \"Like old times.\"",
+		Once = true, Requires = { AnyFlags = { "Jailed", "Reformed" }, NotCareers = { "Criminal" }, NotFlags = { "Retired" } },
+		Choices = {
+			{ Id = "Rejoin", Text = "Go back to the old life", Description = "Like old times.",
+				Effects = { Career = "Criminal", Money = 5000, ClearFlags = { "Reformed" }, Flags = { "Criminal" }, Stats = { Reputation = -8, Happiness = -2 }, Bond = { All = -4 }, Story = "{name} went back to the crew. Some habits are hard to break." } },
+			{ Id = "No", Text = "Say no, firmly", Description = "That life is over.",
+				Effects = { Stats = { Happiness = 3, Reputation = 3 }, Flags = { "Reformed" }, Story = "{name} hung up. That life was over." } },
+			{ Id = "Police", Text = "Warn the police", Description = "Stop them before they start.",
+				Effects = { Stats = { Reputation = 8 }, Flags = { "Reformed" }, Traits = { Brave = 1 }, Story = "{name} warned the police. The crew's big plan never happened." } },
+		},
+	},
+	{
+		Id = "W_Security", Stages = { YOUNG, ADULT, MID }, Icon = "📹", Title = "A Familiar Face",
+		Description = "On a night shift, a familiar face appears on the cameras: someone from your old crew, trying the back door.",
+		Once = true, Requires = { Careers = { "SecurityExpert" } },
+		Choices = {
+			{ Id = "Stop", Text = "Stop them and call it in", Description = "It's your job now.",
+				Effects = { Promote = 1, Stats = { Reputation = 6, Career = 5, Happiness = -2 }, Story = "{name} stopped the break-in. Their old friend couldn't believe it." } },
+			{ Id = "Talk", Text = "Go out and talk to them", Description = "Give them the chance you got.",
+				Effects = { Stats = { Reputation = 3, Relationships = 4 }, Traits = { Kind = 1 }, Story = "{name} talked them out of it, and gave them the number of someone who could help." } },
+			{ Id = "Look", Text = "Look the other way", Description = "Just this once.", Mystery = true,
+				Effects = { Story = "{name} looked away from the screen.",
+					Outcomes = { { Chance = 0.6, Career = "None", Stats = { Reputation = -15, Happiness = -6 }, Story = "The company found the footage. {name} was fired on the spot." } } } },
+		},
+	},
+
 	-- ===================== CAREERS =====================
 	{
 		Id = "W_Headhunted", Stages = { YOUNG, ADULT, MID }, Icon = "📞", Title = "A Rival Comes Calling",
@@ -61,7 +152,7 @@ return {
 		Once = true, Weight = 2.5, Requires = { Careers = { "Teacher" } },
 		Choices = {
 			{ Id = "Extra", Text = "Tutor them after school", Description = "Unpaid, but it might change a life.",
-				Effects = { Stats = { Reputation = 6, Happiness = 5, Health = -2 }, Traits = { Kind = 1 }, Story = "{name} stayed late twice a week to help.",
+				Effects = { FreeTime = -1, Stats = { Reputation = 6, Happiness = 5, Health = -2 }, Traits = { Kind = 1 }, Story = "{name} stayed late twice a week to help.",
 					Outcomes = { { Chance = 0.6, Stats = { Happiness = 6 }, Flags = { "LifeChangingTeacher" }, Story = "Years later, that student became a doctor and thanked {name} in a speech." } } } },
 			{ Id = "Results", Text = "Focus on exam results", Description = "Numbers keep schools open.",
 				Effects = { Stats = { Career = 6 }, Story = "{name}'s class got the best results in the school.",
@@ -127,7 +218,7 @@ return {
 				Effects = { Story = "{name} launched their own product line.",
 					Outcomes = { { Chance = 0.45, Money = 90000, Promote = 1, Stats = { Popularity = 5 }, Story = "It sold out in minutes!" }, { Chance = 0.55, Money = -8000, Stats = { Happiness = -4 }, Story = "Boxes of unsold stock filled their garage." } } } },
 			{ Id = "Break", Text = "Take a break from posting", Description = "Your mental health matters.",
-				Effects = { Stats = { Health = 6, Happiness = 4, Popularity = -5 }, Story = "{name} took a month offline and came back refreshed." } },
+				Effects = { FreeTime = 1, Stats = { Health = 6, Happiness = 4, Popularity = -5 }, Story = "{name} took a month offline and came back refreshed." } },
 		},
 	},
 	{
@@ -188,7 +279,7 @@ return {
 				Effects = { Stats = { Reputation = 9, Career = -2 }, Traits = { Brave = 1 }, Story = "{name} stopped the opening. Months later, inspectors confirmed they'd prevented a disaster.",
 					Outcomes = { { Chance = 0.5, Promote = 1, Story = "They were promoted for their integrity." } } } },
 			{ Id = "Fix", Text = "Fix it yourself overnight", Description = "No one needs to know.",
-				Effects = { Stats = { Career = 5, Health = -5 }, Story = "{name} worked through the night and fixed it before dawn." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Health = -5 }, Story = "{name} worked through the night and fixed it before dawn." } },
 			{ Id = "Patent", Text = "Invent a better solution", Description = "Turn a problem into an invention.",
 				Effects = { Stats = { Intelligence = 4 }, Story = "{name} designed a brand-new solution.",
 					Outcomes = { { Chance = 0.35, Money = 120000, Stats = { Reputation = 6 }, Flags = { "Inventor" }, Story = "They patented it and companies paid to use it." } } } },
@@ -272,7 +363,7 @@ return {
 		Once = true, Weight = 3, Requires = { Careers = { "ProGamer" } },
 		Choices = {
 			{ Id = "Grind", Text = "Train 14 hours a day", Description = "Whatever it takes.",
-				Effects = { Stats = { Health = -6, Relationships = -3 }, Story = "{name} practised until their hands ached.",
+				Effects = { FreeTime = -1, Stats = { Health = -6, Relationships = -3 }, Story = "{name} practised until their hands ached.",
 					Outcomes = { { Chance = 0.45, Promote = 2, Money = 250000, Stats = { Popularity = 12 }, Flags = { "WorldChampion" }, Story = "They won the world championship!" } } } },
 			{ Id = "Team", Text = "Focus on teamwork and strategy", Description = "Smart beats fast.",
 				Effects = { Bond = { Friend = 6, BestFriend = 6 }, Stats = { Reputation = 5 }, Story = "{name} drilled strategy with the team.",
@@ -417,7 +508,7 @@ return {
 			{ Id = "Overpay", Text = "Overpay to clear it faster", Requires = { MinMoney = 10000 }, LockHint = "Requires $10,000", Description = "Less interest overall.",
 				Effects = { RepayLoan = { Kind = "Mortgage", Amount = 10000 }, Stats = { Happiness = 3 }, Traits = { Thrifty = 1 }, Story = "{name} made a big overpayment on the mortgage." } },
 			{ Id = "Sideline", Text = "Start a side job", Description = "Extra income, less free time.",
-				Effects = { Money = 6000, Stats = { Health = -3, Happiness = -2 }, Bond = { All = -2 }, Story = "{name} took on weekend work to keep up." } },
+				Effects = { FreeTime = -1, Money = 6000, Stats = { Health = -3, Happiness = -2 }, Bond = { All = -2 }, Story = "{name} took on weekend work to keep up." } },
 			{ Id = "Relax", Text = "Stick to the plan", Description = "It'll be paid off eventually.",
 				Effects = { Stats = { Happiness = 1 }, Story = "{name} kept calm and paid it off month by month." } },
 		},

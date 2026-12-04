@@ -7,6 +7,9 @@
 	  • opens the group-decision vote panel, live tally and countdown, then
 	    what the group chose and what it meant for YOUR life
 	  • plays Group Life Reveals (RevealController.PlayGroup)
+	  • offers friends' moments: when someone in your circle finishes a stage
+	    or a whole life, a card asks if you'd like to watch it
+	    (RevealController.PlayFriend)
 	  • shows city-event invitations with Join / Skip, and a summary
 ]]
 
@@ -19,6 +22,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Format = require(Shared.Util.Format)
+local Futures = require(Shared.Util.Futures)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
@@ -420,6 +424,42 @@ local function onCitySummary(summary)
 	end
 end
 
+-- ===== Friends' moments =====
+local momentCount = 0
+local function onFriendMoment(moment)
+	if type(moment) ~= "table" or type(moment.DisplayName) ~= "string" then
+		return
+	end
+	-- Not on top of your own reveal: it waits (a little) until that ends.
+	local waited = 0
+	while RevealController.IsPlaying() and waited < 120 do
+		waited += task.wait(0.5)
+	end
+	momentCount += 1
+	local title, body
+	if moment.Kind == "Final" and moment.Ending then
+		title = "🌟 " .. moment.DisplayName .. "'s life is complete!"
+		body = ("%s lived to %d and will be remembered as %s %s. Watch their final reveal?"):format(moment.LifeName, moment.Age, moment.Ending.Icon, moment.Ending.Title)
+	else
+		local best = Futures.Sorted(moment.Predictions or {})[1]
+		title = "🔮 " .. moment.DisplayName .. " just had a Life Reveal"
+		body = ("%s finished %s. Most likely future: %s %s (%d%%).%s Watch it?"):format(
+			moment.LifeName,
+			moment.StageName or "a stage",
+			best.Icon,
+			best.Title,
+			best.Pct,
+			if moment.Twist then " And there was a plot twist!" else ""
+		)
+	end
+	promptCard("Moment" .. momentCount, title, body, 30, {
+		{ Name = "WatchMoment", Text = "Watch", OnClick = function()
+			RevealController.PlayFriend(moment)
+		end },
+		{ Name = "SkipMoment", Text = "Not now" },
+	})
+end
+
 -- ===== Lifecycle =====
 function PartyController.Init()
 	promptStack = Create("Frame", {
@@ -449,6 +489,9 @@ function PartyController.Start()
 	end)
 	Net.OnEvent("CityEvent", onCityEvent)
 	Net.OnEvent("CityEventSummary", onCitySummary)
+	Net.OnEvent("FriendMoment", function(moment)
+		task.spawn(onFriendMoment, moment)
+	end)
 	local ok, current = Net.Invoke("GetPartyState")
 	if ok then
 		setState(current)

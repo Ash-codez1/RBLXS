@@ -330,6 +330,9 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 			I = math.floor(impact * 10 + 0.5) / 10,
 			G = math.floor(goodness * 10 + 0.5) / 10,
 		})
+		-- Free time for the turn after this decision (People.FreeTime).
+		local freeTime = choice.Effects and choice.Effects.FreeTime
+		l.FreeTime = if type(freeTime) == "number" and freeTime ~= 0 then { Turn = #l.Decisions, Delta = freeTime, Why = choice.Text } else nil
 		l.Seen[scenarioId] = true
 		l.CurrentScenario = false
 		l.ScenarioIndex += 1

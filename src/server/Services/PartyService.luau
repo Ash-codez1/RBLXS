@@ -33,6 +33,12 @@
 	predicted futures, then a "most likely to…" board. Privacy settings
 	still apply; circle members count as friends.
 
+	Friends' reveal moments (FriendMoment, S->C): when someone in a circle
+	finishes a life stage or a whole life, the others are offered that moment
+	to watch: the stage's predicted futures (and any twist), or the life's
+	ending. "Life Reveals" privacy covers a stage, "Life history" an ending,
+	and "My life stats" the money and happiness in it.
+
 	JoinFriendServer(placeId, jobId): teleport to a friend's server of this
 	experience (the client finds friends with Player:GetFriendsOnline).
 ]]
@@ -61,8 +67,10 @@ local Lifetime = require(Server.Lib.Lifetime)
 local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
+local LifeService = require(script.Parent.LifeService)
 local RevealService = require(script.Parent.RevealService)
 local SettingsService = require(script.Parent.SettingsService)
+local Reveal = require(Server.Lib.Reveal)
 
 local PartyService = {}
 PartyService.Priority = 36
@@ -745,6 +753,76 @@ function PartyService.StartReveal(player: Player)
 	return true
 end
 
+-- ===== Friends' reveal moments =====
+-- What `viewer` may see of `player`'s moment, or nil if their privacy
+-- settings keep it to themselves.
+local function momentFor(viewer: Player, player: Player, kind: string, life, stageId: number?)
+	local relation = RevealService.Relation(viewer, player)
+	local data = DataService.Get(player)
+	if not data then
+		return nil
+	end
+	local moment = {
+		Kind = kind,
+		UserId = player.UserId,
+		DisplayName = displayName(player),
+		LifeName = life.Name,
+		Age = life.Age,
+		Style = Style.Public(data.Inventory.Equipped),
+		Glyphs = Style.Of(data.Inventory.Equipped).RevealGlyphs, -- their reveal effect plays in their moment
+	}
+	if kind == "Stage" then
+		if not SettingsService.CanView(player, "ShareReveals", relation) then
+			return nil
+		end
+		local record = life.Reveals[#life.Reveals]
+		local predictions = record and record.Predictions or Futures.Predict(life) -- what they were shown
+		moment.StageName = LifeStages.Get(stageId or 1).DisplayName
+		moment.Predictions = table.clone(predictions)
+		local twist = record and record.Twist and Reveal.TwistById[record.Twist]
+		if twist then
+			moment.Twist = { Icon = twist.Icon, Title = twist.Title }
+		end
+	else
+		if not SettingsService.CanView(player, "ShareHistory", relation) then
+			return nil
+		end
+		local entry = data.LifeHistory[#data.LifeHistory]
+		if not entry or entry.Id ~= life.HistoryId then
+			return nil
+		end
+		moment.Ending = { Icon = entry.Ending.Icon, Title = entry.Ending.Title, Line = entry.Ending.Line }
+		moment.Career = entry.Career
+		moment.CameTrue = table.clone(entry.CameTrue or {})
+		if SettingsService.CanView(player, "ShareStats", relation) then
+			moment.NetWorth = entry.NetWorth
+			moment.Happiness = entry.Stats and entry.Stats.Happiness
+		end
+	end
+	return moment
+end
+
+function PartyService.ShareMoment(player: Player, kind: string, stageId: number?)
+	local party = partyOf[player]
+	local life = DataService.GetActiveLife(player)
+	if not party or not life then
+		return 0
+	end
+	local sent = 0
+	for _, viewer in ipairs(party.Members) do
+		if viewer ~= player then
+			local ok, moment = pcall(momentFor, viewer, player, kind, life, stageId)
+			if not ok then
+				warn("[PartyService] couldn't share a moment: " .. tostring(moment))
+			elseif moment then
+				Net.Fire("FriendMoment", viewer, moment)
+				sent += 1
+			end
+		end
+	end
+	return sent
+end
+
 -- ===== Joining friends in other servers =====
 -- For tests: let everyone take part in group events and reveals again straight away.
 function PartyService._clearCooldowns()
@@ -793,6 +871,14 @@ function PartyService.Start()
 	Net.Handle("PartyVote", PartyService.Vote)
 	Net.Handle("PartyStartReveal", PartyService.StartReveal)
 	Net.Handle("JoinFriendServer", PartyService.JoinFriendServer)
+	LifeService.StageCompleted:Connect(function(player, stageId, life)
+		if not life.Completed then -- the last stage ends the life: that moment is the ending
+			PartyService.ShareMoment(player, "Stage", stageId)
+		end
+	end)
+	LifeService.LifeCompleted:Connect(function(player)
+		PartyService.ShareMoment(player, "Final")
+	end)
 	Net.Handle("GetPartyState", function(player)
 		local party = partyOf[player]
 		return true, if party then PartyService.State(party, player) else false

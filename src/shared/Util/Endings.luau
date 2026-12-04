@@ -53,6 +53,20 @@ Endings.List = {
 		Check = function(life)
 			return flag(life, "LotteryWinner")
 		end },
+	-- Crime: never caught, caught, or turned around.
+	{ Id = "Mastermind", Title = "The Mastermind", Icon = "🦹", Coins = 40, Line = "{name} pulled off the perfect crimes and was never caught… but never once stopped looking over their shoulder.",
+		Check = function(life)
+			local b = best(life)
+			return b.Id == "Criminal" and b.Level >= 4 and not flag(life, "Jailed", "Reformed")
+		end },
+	{ Id = "Jailbird", Title = "The Jailbird", Icon = "🚓", Coins = 25, Line = "{name} chose the fast money, and paid for it with years behind bars.",
+		Check = function(life)
+			return flag(life, "JailedTwice") or (flag(life, "Jailed") and not flag(life, "Reformed"))
+		end },
+	{ Id = "ReformedRogue", Title = "The Reformed Rogue", Icon = "🕊️", Coins = 45, Line = "{name} made big mistakes and paid for them, then spent the rest of their life putting things right.",
+		Check = function(life)
+			return flag(life, "Reformed") and life.Career.Id ~= "Criminal"
+		end },
 	{ Id = "Tycoon", Title = "The Tycoon", Icon = "🏙️", Coins = 50, Line = "{name} built an empire from a single idea.",
 		Check = function(life)
 			local b = best(life)

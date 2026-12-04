@@ -85,10 +85,7 @@ function ExploreController.ActionsLeft(life): number
 	if not life then
 		return 0
 	end
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
+	return People.ActionsLeft(life)
 end
 
 function ExploreController.IsExploring(): boolean
@@ -355,7 +352,7 @@ function ExploreController.UpdateBar()
 		refs.Sub.Text = ("Age %d · %s · %s"):format(life.Age, stage.DisplayName, place)
 		refs.Money:FindFirstChild("Label").Text = "💰 " .. Format.Money(life.Money)
 		local left = ExploreController.ActionsLeft(life)
-		refs.Actions:FindFirstChild("Label").Text = ("⚡ %d/%d actions"):format(left, People.ActionsPerTurn)
+		refs.Actions:FindFirstChild("Label").Text = ("⚡ %d/%d actions"):format(left, (People.FreeTime(life)))
 		refs.Actions:FindFirstChild("Label").TextColor3 = if left > 0 then Theme.Color.Text else Theme.Color.Warning
 	else
 		refs.Sub.Text = "No life yet · " .. place

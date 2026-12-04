@@ -1187,4 +1187,255 @@ return function(H)
 		end
 	end)
 	server6.close()
+
+	section("Phase 11 fixes: friends' reveal moments")
+	local server10 = newServer("fixes-moments")
+	local dot = bootClient(server10, 7901, "Dot", { Others = { { UserId = 7902, Name = "Eve" } } })
+	-- Eve plays on the server side only: the test makes her choices for her.
+	local eve = server10.addPlayer(7902, "Eve")
+	local DS10 = server10.require("ServerScriptService.Server.Services.DataService")
+	local LS10 = server10.require("ServerScriptService.Server.Services.LifeService")
+	local Party10 = server10.require("ServerScriptService.Server.Services.PartyService")
+	local Futures10 = server10.require("ReplicatedStorage.Shared.Util.Futures")
+	local DT10 = server10.require("ReplicatedStorage.Shared.Data.DataTemplate")
+	local momentRemote = server10.game:GetService("ReplicatedStorage").Remotes.FriendMoment
+	local function dotOverlay()
+		return dot.gui.CYL_Overlay.Root
+	end
+	local function revealRoot()
+		return dot.gui.CYL_Reveal.Root
+	end
+	local function revealPlaying()
+		return dot.client.require("StarterPlayerScripts.Client.Controllers.RevealController").IsPlaying()
+	end
+	-- One of Eve's decisions; returns the outcome.
+	local function eveChooses()
+		local okS, sc = LS10.GetScenario(eve)
+		assert(okS, "GetScenario: " .. tostring(sc))
+		for _, c in ipairs(sc.Choices) do
+			if not c.Locked then
+				local okC, out = LS10.MakeChoice(eve, sc.Id, c.Id)
+				assert(okC, "MakeChoice: " .. tostring(out))
+				return out
+			end
+		end
+		error("no open choice in " .. sc.Id)
+	end
+	local function eveFinishesAStage()
+		for _ = 1, 40 do
+			local out = eveChooses()
+			if out.StageCompleted then
+				return out
+			end
+		end
+		error("Eve never finished a stage")
+	end
+	local function momentsTo(player)
+		local n = 0
+		for _, f in ipairs(momentRemote.Fired) do
+			if f.Player == player then
+				n += 1
+			end
+		end
+		return n
+	end
+	local function card(text: string)
+		return H.find(dotOverlay(), function(d)
+			return d.ClassName == "CanvasGroup" and d.Name:sub(1, 6) == "Moment" and dot.label(d, text) ~= nil
+		end)
+	end
+
+	test("Circle friends are offered each other's Life Reveals, and privacy settings are respected", function()
+		task.wait(0.2)
+		DS10.Update(dot.player, function(d)
+			d.Tutorial.Completed = true
+		end)
+		DS10.Update(eve, function(d)
+			d.Tutorial.Completed = true
+			d.Slots.Slot1 = DT10.NewLife("Eve Life", 4242)
+			d.ActiveSlot = "Slot1"
+		end)
+		dot.startLife("Dot Life")
+		eq(dot.UI.Current(), "Game")
+		-- Eve invites Dot into her Life Circle; Dot joins from the card.
+		ok(Party10.Invite(eve, 7901), "Eve's invite was sent")
+		ok(dot.waitFor(function()
+			return dotOverlay():FindFirstChild("AcceptInvite", true) ~= nil
+		end, 3), "Dot sees the invite")
+		dot.click(dotOverlay():FindFirstChild("AcceptInvite", true), 0.5)
+		ok(Party10.SameParty(dot.player, eve), "they share a circle")
+
+		-- 1. Eve finishes Childhood: Dot is offered her reveal; Eve isn't sent her own.
+		local out = eveFinishesAStage()
+		local record = DS10.Get(eve).Slots.Slot1.Reveals[1]
+		local best = Futures10.Sorted(record.Predictions)[1]
+		ok(dot.waitFor(function()
+			return card("Eve just had a Life Reveal") ~= nil
+		end, 3), "Dot gets a card about Eve's reveal")
+		local stageCard = card("Eve just had a Life Reveal")
+		ok(dot.label(stageCard, out.CompletedStageName), "it names the stage: " .. out.CompletedStageName)
+		ok(dot.label(stageCard, ("%s %s (%d%%)"):format(best.Icon, best.Title, best.Pct)), "and her most likely future")
+		eq(momentsTo(dot.player), 1, "one moment to Dot")
+		eq(momentsTo(eve), 0, "none to Eve herself")
+
+		-- Watching it plays a short reveal of EVE's futures.
+		dot.click(stageCard:FindFirstChild("WatchMoment", true), 0.3)
+		ok(dot.waitFor(revealPlaying, 2), "the reveal starts")
+		ok(revealRoot():FindFirstChild("FriendTitle", true), "with a title")
+		ok(dot.waitFor(function()
+			local row = revealRoot():FindFirstChild(best.Id, true)
+			local pct = row and row:FindFirstChild("Pct")
+			return pct ~= nil and pct.Text:sub(1, #tostring(best.Pct) + 1) == best.Pct .. "%"
+		end, 6), "her top future fills to " .. best.Pct .. "%")
+		ok(dot.waitFor(function()
+			local h = revealRoot():FindFirstChild("FriendHeadline", true)
+			return h ~= nil and h.Text:sub(1, 3) == "Eve"
+		end, 4), "the headline is about Eve, not 'you'")
+		dot.click(revealRoot():FindFirstChild("RevealSkip", true), 0.3)
+		ok(dot.waitFor(function()
+			return revealRoot():FindFirstChild("FriendClose", true) ~= nil
+		end, 4), "the end card offers Close")
+		dot.click(revealRoot():FindFirstChild("FriendClose", true), 0.3)
+		ok(not revealPlaying() and dot.gui.CYL_Reveal.Enabled == false, "and closes")
+
+		-- 2. Eve keeps her reveals to herself: nothing is shared.
+		DS10.Update(eve, function(d)
+			d.Privacy.ShareReveals = "Nobody"
+		end)
+		eveFinishesAStage()
+		task.wait(0.6)
+		eq(momentsTo(dot.player), 1, "no moment while her reveals are private")
+		eq(card("Eve just had a Life Reveal"), nil, "and no card")
+
+		-- 3. Eve's whole life ends. Her ending is shared (Life history), her money isn't (My life stats).
+		DS10.Update(eve, function(d)
+			d.Privacy.ShareReveals = "Friends"
+			d.Privacy.ShareStats = "Nobody"
+		end)
+		local final
+		for _ = 1, 80 do
+			final = eveChooses()
+			if final.LifeCompleted then
+				break
+			end
+		end
+		ok(final.LifeCompleted, "Eve's life is complete")
+		ok(dot.waitFor(function()
+			return card("Eve's life is complete!") ~= nil
+		end, 3), "Dot is offered Eve's final reveal")
+		local finalCard = card("Eve's life is complete!")
+		ok(dot.label(finalCard, final.Final.Ending.Title), "it names her ending")
+		dot.click(finalCard:FindFirstChild("WatchMoment", true), 0.3)
+		ok(dot.waitFor(function()
+			return revealRoot():FindFirstChild("FriendEnding", true) ~= nil
+		end, 5), "the ending step shows")
+		eq(revealRoot():FindFirstChild("FriendEnding", true).Text, string.upper(final.Final.Ending.Title))
+		ok(dot.waitFor(function()
+			return revealRoot():FindFirstChild("FriendFacts", true) ~= nil
+		end, 6), "then the facts of her life")
+		local facts = revealRoot():FindFirstChild("FriendFacts", true)
+		ok(facts and facts.Text:find(final.Final.Career, 1, true), "with her career: " .. (facts and facts.Text or "?"))
+		ok(facts and not facts.Text:find("💰", 1, true) and not facts.Text:find("Happiness", 1, true), "but not her money or happiness: " .. (facts and facts.Text or "?"))
+		dot.click(revealRoot():FindFirstChild("RevealSkip", true), 0.3)
+		ok(dot.waitFor(function()
+			return revealRoot():FindFirstChild("FriendCompare", true) ~= nil
+		end, 4), "the end card offers Compare")
+
+		-- Compare: side by side, with the choices that made each life.
+		dot.click(revealRoot():FindFirstChild("FriendCompare", true), 0.6)
+		local modal = dot.waitFor(function()
+			local m = dotOverlay():FindFirstChild("FutureModal")
+			return m ~= nil and dot.label(m, "HOW YOU EACH GOT HERE") ~= nil
+		end, 4) and dotOverlay():FindFirstChild("FutureModal")
+		ok(modal, "the comparison opens")
+		if modal then
+			ok(dot.label(modal, "You vs Eve"), "against Eve")
+			local choices = 0
+			for _, d in ipairs(modal:GetDescendants()) do
+				if d.Name == "Choice" then
+					choices += 1
+				end
+			end
+			ok(choices >= 3, "it lists the big choices (" .. choices .. ")")
+			ok(dot.label(modal, "keeps their exact stats private"), "and still hides her stats")
+		end
+		local clean, report = dot.noErrors()
+		ok(clean, report)
+	end)
+	server10.close()
+
+	section("Phase 11 fixes: the criminal path")
+	test("A crook's Future panel says plainly how likely an arrest is", function()
+		local server11 = newServer("fixes-crime")
+		local crookApp = bootClient(server11, 8001, "Rook")
+		crookApp.DataService.Update(crookApp.player, function(d)
+			d.Tutorial.Completed = true
+		end)
+		crookApp.startLife("Rook Life")
+		eq(crookApp.UI.Current(), "Game")
+		local function openFuture()
+			crookApp.click(crookApp.screen("Game").HUD:FindFirstChild("Future", true), 0.4)
+			return crookApp.gui.CYL_Overlay.Root:FindFirstChild("FutureModal")
+		end
+		local function closeFuture(modal)
+			crookApp.click(modal:FindFirstChild("Close", true), 0.4)
+		end
+		-- An honest life: no arrest line.
+		local modal = openFuture()
+		ok(modal, "the Future panel opens")
+		eq(modal and modal:FindFirstChild("ArrestRisk", true), nil, "no arrest risk for an honest life")
+		if modal then
+			closeFuture(modal)
+		end
+		-- The same life in a crime career.
+		crookApp.DataService.Update(crookApp.player, function(d)
+			local life = d.Slots[d.ActiveSlot]
+			life.Career = { Id = "Criminal", Level = 1, YearsInRole = 0 }
+			life.Stats.Intelligence = 50
+		end)
+		task.wait(0.4)
+		modal = openFuture()
+		local line = modal and modal:FindFirstChild("ArrestRisk", true)
+		ok(line, "a crook is told the risk")
+		ok(line and line.Text:find("5%", 1, true), "about 5% a year: " .. (line and line.Text or "?"))
+		local clean, report = crookApp.noErrors()
+		ok(clean, report)
+		server11.close()
+	end)
+
+	section("Phase 11 fixes: free time")
+	test("After studying every day, the People panel shows one action and says why", function()
+		local server12 = newServer("fixes-freetime")
+		local student = bootClient(server12, 8101, "Sam")
+		student.DataService.Update(student.player, function(d)
+			d.Tutorial.Completed = true
+		end)
+		student.startLife("Sam Life")
+		local LS = server12.require("ServerScriptService.Server.Services.LifeService")
+		student.DataService.Update(student.player, function(d)
+			local life = d.Slots[d.ActiveSlot]
+			life.Stage, life.Age = 2, 15
+			life.CurrentScenario = "T_Exams"
+		end)
+		ok((LS.MakeChoice(student.player, "T_Exams", "Hard")), "studied every day")
+		task.wait(0.4)
+		student.click(student.screen("Game").HUD:FindFirstChild("People", true), 0.4)
+		local modal = student.gui.CYL_Overlay.Root:FindFirstChild("PeopleModal")
+		ok(modal, "the People panel opens")
+		ok(modal and student.label(modal, "1 action left before your next decision"), "one action this turn")
+		local why = modal and modal:FindFirstChild("FreeTimeWhy", true)
+		ok(why and why.Text:find("Study every day", 1, true), "and why: " .. (why and why.Text or "?"))
+		if modal then
+			student.click(modal:FindFirstChild("Close", true), 0.4)
+		end
+		-- Lifeville's bar counts the same way.
+		student.click(student.screen("Game").HUD:FindFirstChild("Explore", true), 0.8)
+		eq(student.UI.Current(), "Explore")
+		ok(student.waitFor(function()
+			return student.label(student.screen("Explore"), "⚡ 1/1 actions") ~= nil
+		end, 3), "the explore bar shows 1/1 actions")
+		local clean, report = student.noErrors()
+		ok(clean, report)
+		server12.close()
+	end)
 end

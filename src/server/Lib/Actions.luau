@@ -5,7 +5,7 @@
 	and returns ok, result | reason. LifeService wraps them in remotes and
 	DataService.Update.
 
-	People and world actions (limited to People.ActionsPerTurn per decision):
+	People and world actions (limited per decision by free time: People.FreeTime):
 	  Interact(personId, "Time" | "Gift" | "Talk")
 	  Meet("Friend" | "Love")
 	  World(spotId, { OwnHome = bool })   -- Lifeville spots (Data/WorldSpots);
@@ -32,12 +32,7 @@ local Actions = {}
 Actions.MinFinanceAge = 18
 Actions.MinLoveAge = 18
 
-function Actions.ActionsLeft(life): number
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
-end
+Actions.ActionsLeft = People.ActionsLeft
 
 local function useAction(life)
 	if life.ActionTurn ~= #life.Decisions then

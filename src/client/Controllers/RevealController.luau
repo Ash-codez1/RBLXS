@@ -303,8 +303,8 @@ end
 -- Falling glyphs from an equipped Reveal effect (shop cosmetic). They live in
 -- their own layer above the steps, so they keep falling into the next step
 -- (e.g. when the player skips straight to the end card).
-local function effectRain(count: number)
-	local glyphs = StyleController.Get().RevealGlyphs
+local function effectRain(count: number, glyphs: { string }?)
+	glyphs = glyphs or StyleController.Get().RevealGlyphs
 	if not glyphs or Anim.Reduced then
 		return
 	end
@@ -430,6 +430,7 @@ end
 local function begin()
 	playing = true
 	UIController.HoldPanels("Reveal", true) -- a group vote waits rather than open unseen underneath
+	AudioController.SetMusicOverride("RevealMusic")
 	session.Fast = false
 	session.Skip = false
 	gui.Enabled = true
@@ -461,6 +462,7 @@ local function finish()
 		releaseFocus = nil
 	end
 	UIController.HoldPanels("Reveal", false)
+	AudioController.SetMusicOverride(nil)
 	require(script.Parent.ShowcaseController).End() -- never leave the camera flying
 end
 
@@ -845,7 +847,7 @@ function RevealController.PlayGroup(payload)
 				start(0.6)
 				pause(0.25)
 			end
-			local headline = label(c2, { Text = card.Headline, FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 20 })
+			local headline = label(c2, { Text = if entry.IsYou then card.Headline else Futures.HeadlineAbout(card.Predictions, entry.DisplayName), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 20 })
 			typewrite(headline, 60)
 			pause(1.6)
 		end
@@ -870,6 +872,117 @@ function RevealController.PlayGroup(payload)
 		{ Name = "RevealGroupClose", Text = "Close", Icon = "👍", Result = "Close", Width = 240 },
 	})
 	finish()
+end
+
+-- ===== A friend's moment =====
+-- Someone in your Life Circle finished a stage or a whole life, and you
+-- chose to watch (PartyController offers it). A short reveal of THEIR life,
+-- with their own reveal effect, then a side-by-side comparison if you like.
+function RevealController.PlayFriend(moment)
+	if not waitTurn(120) then
+		return nil
+	end
+	begin()
+	AudioController.Play("StageComplete")
+	local width = math.min(700, size().X - 40)
+	local name = moment.DisplayName
+	local final = moment.Kind == "Final" and moment.Ending ~= nil
+
+	-- 1. Title
+	local step = newStep()
+	lightRays(step, if final then Theme.Color.Gold else Theme.Color.AccentAlt)
+	local col = column(step, width)
+	label(col, { Text = Avatar.Line(name, moment.Style), RichText = true, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+	local title = label(col, { Name = "FriendTitle", Text = if final then "🌟  FINAL LIFE REVEAL" else "🔮  LIFE REVEAL", FontFace = Theme.Font.Heavy, TextSize = 56, LayoutOrder = 2 })
+	Create.Gradient(Theme.Gradient.Title).Parent = title
+	local subtitle = if final
+		then ("%s's life is complete. They lived to %d."):format(moment.LifeName, moment.Age)
+		else ("%s just finished %s. They're %d now."):format(moment.LifeName, moment.StageName or "a stage", moment.Age)
+	label(col, { Text = subtitle, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.H3, LayoutOrder = 3 })
+	Anim.Pop(title, 0.6, 0.9)
+	if moment.Glyphs then
+		effectRain(18, moment.Glyphs)
+	end
+	pause(1.8)
+
+	if final then
+		-- 2. How their life ended, and what it became
+		if not session.Skip then
+			local s2 = newStep()
+			lightRays(s2, Theme.Color.Gold)
+			local c2 = column(s2, width)
+			label(c2, { Text = moment.Ending.Icon, TextSize = 84, LayoutOrder = 1 })
+			local ending = label(c2, { Name = "FriendEnding", Text = string.upper(moment.Ending.Title), FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, TextColor3 = Theme.Color.Gold, LayoutOrder = 2 })
+			Anim.Pop(ending, 0.6, 0.6)
+			AudioController.Play("Positive")
+			local line = label(c2, { Text = moment.Ending.Line or "", TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.H3, LayoutOrder = 3 })
+			typewrite(line, 50)
+			local facts = { "💼 " .. (moment.Career or "No career") }
+			if type(moment.NetWorth) == "number" then
+				table.insert(facts, "💰 " .. Format.Money(moment.NetWorth))
+			end
+			if type(moment.Happiness) == "number" then
+				table.insert(facts, "😊 Happiness " .. tostring(math.round(moment.Happiness)))
+			end
+			label(c2, { Name = "FriendFacts", Text = table.concat(facts, "   "), FontFace = Theme.Font.Bold, LayoutOrder = 4 })
+			local became = {}
+			for _, id in ipairs(moment.CameTrue or {}) do
+				local info = Futures.Info[id]
+				if info and info.Positive then
+					table.insert(became, info.Icon .. " " .. info.Title)
+				end
+			end
+			label(c2, { Name = "FriendBecame", Text = if #became > 0 then "Their life became: " .. table.concat(became, " · ") else "Their life took its own unpredictable path.", FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, LayoutOrder = 5 })
+			pause(3)
+		end
+	else
+		-- 2. Their most likely futures
+		if not session.Skip then
+			local s2 = newStep()
+			local c2 = column(s2, width)
+			label(c2, { Text = "Their most likely futures", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+			local positives = Futures.Sorted(moment.Predictions or {})
+			local starters = {}
+			for i = 1, math.min(3, #positives) do
+				table.insert(starters, futureBar(c2, positives[i], nil, 10 + i, width))
+			end
+			for _, start in ipairs(starters) do
+				start(0.6)
+				AudioController.Play("Select")
+				pause(0.3)
+			end
+			local headline = label(c2, { Name = "FriendHeadline", Text = Futures.HeadlineAbout(moment.Predictions or {}, name), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, TextSize = Theme.TextSize.H3, LayoutOrder = 20 })
+			typewrite(headline, 55)
+			pause(1.8)
+		end
+		-- 3. A twist, if one hit them
+		if not session.Skip and moment.Twist then
+			flash()
+			AudioController.Play("Negative")
+			local s3 = newStep()
+			local c3 = column(s3, width)
+			local but = label(c3, { Text = "⚡ PLOT TWIST", FontFace = Theme.Font.Heavy, TextSize = 56, TextColor3 = Theme.Color.Gold, LayoutOrder = 1 })
+			Anim.Shake(but)
+			label(c3, { Text = moment.Twist.Icon, TextSize = 72, LayoutOrder = 2 })
+			label(c3, { Name = "FriendTwist", Text = moment.Twist.Title, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 3 })
+			pause(2.2)
+		end
+	end
+
+	-- End card
+	local result = endCard(
+		if final then "Different choices. Different lives." else name .. "'s future can still change.",
+		if final then "See how their life compares with yours?" else "So can yours. Compare your futures side by side?",
+		{
+			{ Name = "FriendCompare", Text = "Compare with mine", Icon = "⚖️", Result = "Compare", Width = 300 },
+			{ Name = "FriendClose", Text = "Close", Icon = "👍", Style = "Secondary", Result = "Close", Width = 200 },
+		}
+	)
+	finish()
+	if result == "Compare" then
+		require(script.Parent.FutureController).OpenCompareWith(moment.UserId)
+	end
+	return result
 end
 
 function RevealController.Init()

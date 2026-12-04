@@ -7,6 +7,7 @@
 	PerYear: stat changes per year. BondDecay: change to yearly bond decay
 	(negative = bonds grow). SavingsBonus adds to the savings rate.
 	PromotionMultiplier scales the automatic promotion chance.
+	FreeTime changes the free-time actions you get each turn (People.FreeTime).
 	Under 19, "Career" focus means schoolwork and boosts Intelligence instead.
 ]]
 
@@ -20,9 +21,9 @@ Lifestyle.Info = {
 		PerYear = { Happiness = 0.3, Health = 0.2 },
 	},
 	Career = {
-		Icon = "💼", Title = "Career / School", Description = "Work hard and climb faster. Relationships and health suffer a little.",
+		Icon = "💼", Title = "Career / School", Description = "Work hard and climb faster. Less free time; relationships and health suffer a little.",
 		PerYear = { Career = 1.5, Health = -0.4 }, YouthPerYear = { Intelligence = 1.2, Happiness = -0.2 },
-		BondDecay = { All = 1 }, PromotionMultiplier = 1.6,
+		BondDecay = { All = 1 }, PromotionMultiplier = 1.6, FreeTime = -1,
 	},
 	Family = {
 		Icon = "🏡", Title = "Family", Description = "Put loved ones first. Family bonds grow stronger; career slows.",

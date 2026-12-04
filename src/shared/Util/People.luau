@@ -14,11 +14,48 @@
 ]]
 
 local NamePool = require(script.Parent.Parent.Data.NamePool)
+local Lifestyle = require(script.Parent.Parent.Data.Lifestyle)
 
 local People = {}
 
 People.MaxFriends = 6
-People.ActionsPerTurn = 2
+People.ActionsPerTurn = 2 -- free-time actions in a normal turn (see People.FreeTime)
+People.MinActions = 1
+People.MaxActions = 3
+
+--[[
+	Free time: how many People/Lifeville actions this turn allows. Busy
+	choices (studying every day, working late) leave less of it for the turn
+	after them, relaxed ones more (a choice's Effects.FreeTime = -1 or 1,
+	recorded by LifeService as life.FreeTime = { Turn, Delta, Why }), and a
+	Career / School focus means less free time every turn.
+	Returns actions, and the reasons the turn differs from a normal one.
+]]
+function People.FreeTime(life): (number, { string })
+	local delta, why = 0, {}
+	local recent = life.FreeTime
+	if type(recent) == "table" and recent.Turn == #life.Decisions and type(recent.Delta) == "number" then
+		delta += recent.Delta
+		if type(recent.Why) == "string" then
+			table.insert(why, (if recent.Delta < 0 then "⏳ Busy after \"%s\"" else "🌴 Time to spare after \"%s\""):format(recent.Why))
+		end
+	end
+	local focus = Lifestyle.Info[life.Focus or "Balanced"]
+	if focus and focus.FreeTime then
+		delta += focus.FreeTime
+		table.insert(why, ("%s %s focus: %s free time"):format(focus.Icon, focus.Title, if focus.FreeTime < 0 then "less" else "more"))
+	end
+	return math.clamp(People.ActionsPerTurn + delta, People.MinActions, People.MaxActions), why
+end
+
+-- Actions still free before the next decision.
+function People.ActionsLeft(life): number
+	local allowed = People.FreeTime(life)
+	if life.ActionTurn ~= #life.Decisions then
+		return allowed
+	end
+	return math.max(0, allowed - life.ActionsUsed)
+end
 
 People.Roles = {
 	Parent = { Label = "Parent", Icon = "🧑‍🍼", Decay = 1, Weight = 1, StartBond = 70 },

@@ -16,6 +16,7 @@
 	  Requires + LockHint   choice is shown LOCKED with the hint unless Requires
 	                        passes, which hints at hidden branches and encourages replays
 	  Mystery = true        consequence preview hidden ("???")
+	  Effects.FreeTime      -1 / 1: less / more free time the turn after (People.FreeTime)
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -100,6 +101,12 @@ local function validateEffects(where, effects, requires)
 			total += outcome.Chance
 		end
 		checkBlock(where .. " outcome " .. i, outcome)
+		if outcome.FreeTime ~= nil then
+			issue(where .. ": FreeTime belongs on the choice itself, not an outcome")
+		end
+	end
+	if effects.FreeTime ~= nil and effects.FreeTime ~= -1 and effects.FreeTime ~= 1 then
+		issue(where .. ": FreeTime must be -1 or 1")
 	end
 	if total > 1.0001 then
 		issue(where .. ": outcome chances add up to more than 1")

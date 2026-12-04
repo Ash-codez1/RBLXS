@@ -30,7 +30,7 @@ return {
 		Once = true, Weight = 1.5, Requires = { HasCareer = true },
 		Choices = {
 			{ Id = "Overtime", Text = "Work late every night", Description = "Prove your commitment.",
-				Effects = { Stats = { Career = 6, Health = -5, Relationships = -3 }, Traits = { Ambitious = 1 }, Story = "{name} worked late every night for months.",
+				Effects = { FreeTime = -1, Stats = { Career = 6, Health = -5, Relationships = -3 }, Traits = { Ambitious = 1 }, Story = "{name} worked late every night for months.",
 					Outcomes = { { Chance = 0.6, Promote = 1, Story = "It paid off: they got the promotion!" } } } },
 			{ Id = "Network", Text = "Build relationships with the bosses", Description = "It's who you know.",
 				Effects = { Stats = { Popularity = 4, Career = 3 }, Story = "{name} became the boss's favourite lunch companion.",
@@ -75,7 +75,7 @@ return {
 			{ Id = "Single", Text = "Embrace the single life", Description = "Happily independent.",
 				Effects = { Stats = { Happiness = 5 }, Flags = { "HappilySingle" }, Story = "{name} realised they were genuinely happy on their own." } },
 			{ Id = "Career", Text = "Focus on your career", Description = "Love can find you later.",
-				Effects = { Stats = { Career = 5, Happiness = -1 }, Story = "{name} threw themselves into work." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Happiness = -1 }, Story = "{name} threw themselves into work." } },
 		},
 	},
 	{
@@ -84,7 +84,7 @@ return {
 		Once = true, Weight = 3, Requires = { Partner = true, MaxChildren = 0 },
 		Choices = {
 			{ Id = "Baby", Text = "Have a baby", Description = "Sleepless nights, endless love.",
-				Effects = { Children = 1, Money = -3000, Stats = { Happiness = 10, Health = -3, Relationships = 6 }, Story = "{name} became a parent. Nothing would ever be the same." } },
+				Effects = { FreeTime = -1, Children = 1, Money = -3000, Stats = { Happiness = 10, Health = -3, Relationships = 6 }, Story = "{name} became a parent. Nothing would ever be the same." } },
 			{ Id = "Adopt", Text = "Adopt a child", Description = "Give a child a loving home.",
 				Effects = { Children = 1, Money = -4000, Stats = { Happiness = 9, Reputation = 5, Relationships = 6 }, Traits = { Kind = 1 }, Story = "{name} adopted a child and gave them a loving home." } },
 			{ Id = "Wait", Text = "Wait a few years", Description = "Not quite ready.",
@@ -164,7 +164,7 @@ return {
 		Priority = 9, Once = true, Requires = { Flags = { "SpaceInvite" } },
 		Choices = {
 			{ Id = "Go", Text = "Accept and train for space", Description = "The ultimate adventure.",
-				Effects = { Career = "Astronaut", Stats = { Reputation = 10, Popularity = 10, Happiness = 8, Health = 3 }, Flags = { "Astronaut" }, Story = "{name} passed astronaut training. Years later, they looked down at Earth from orbit." } },
+				Effects = { FreeTime = -1, Career = "Astronaut", Stats = { Reputation = 10, Popularity = 10, Happiness = 8, Health = 3 }, Flags = { "Astronaut" }, Story = "{name} passed astronaut training. Years later, they looked down at Earth from orbit." } },
 			{ Id = "Family", Text = "Decline for your family", Description = "Some dreams can wait.",
 				Effects = { Stats = { Relationships = 6, Happiness = -3 }, Story = "{name} turned down space to stay with the people they loved." } },
 			{ Id = "Advise", Text = "Join as a ground-team adviser", Description = "Help from Earth.",
@@ -180,7 +180,7 @@ return {
 				Effects = { Promote = 1, Money = 50000, Stats = { Popularity = 8, Happiness = 4 }, Story = "{name} signed the deal of a lifetime.",
 					Outcomes = { { Chance = 0.35, Promote = 1, Money = 400000, Stats = { Popularity = 10 }, Flags = { "Celebrity" }, Story = "It was a massive hit. {name} became a star!" }, { Chance = 0.25, Stats = { Happiness = -6, Popularity = -4 }, Story = "But the project flopped, and critics were brutal." } } } },
 			{ Id = "Tour", Text = "Go on a world tour", Description = "Every night a new city.",
-				Effects = { Money = 30000, Stats = { Popularity = 9, Health = -6, Relationships = -3 }, Story = "{name} toured the world. Exhausting and unforgettable." } },
+				Effects = { FreeTime = -1, Money = 30000, Stats = { Popularity = 9, Health = -6, Relationships = -3 }, Story = "{name} toured the world. Exhausting and unforgettable." } },
 			{ Id = "Indie", Text = "Stay independent", Description = "Creative control matters.",
 				Effects = { Stats = { Happiness = 6, Reputation = 6 }, Story = "{name} stayed independent and kept full creative control." } },
 			{ Id = "Leave", Text = "Step out of the spotlight", Description = "Fame isn't for you.",
@@ -223,9 +223,9 @@ return {
 		Boost = { Stats = { Health = { Max = 45, Multiplier = 2 } } },
 		Choices = {
 			{ Id = "Holiday", Text = "Take a proper holiday", Description = "Two weeks, no emails.",
-				Effects = { Money = -3000, Stats = { Health = 7, Happiness = 7 }, Story = "{name} took two weeks off and came back a new person." } },
+				Effects = { FreeTime = 1, Money = -3000, Stats = { Health = 7, Happiness = 7 }, Story = "{name} took two weeks off and came back a new person." } },
 			{ Id = "Push", Text = "Push through it", Description = "Rest is for the weak.",
-				Effects = { Stats = { Career = 5, Health = -8, Happiness = -4 }, Story = "{name} pushed through, but it cost them." } },
+				Effects = { FreeTime = -1, Stats = { Career = 5, Health = -8, Happiness = -4 }, Story = "{name} pushed through, but it cost them." } },
 			{ Id = "Talk", Text = "Talk to someone about it", Description = "A therapist, a friend, a doctor.",
 				Effects = { Stats = { Health = 6, Happiness = 6 }, Flags = { "SelfCare" }, Story = "{name} opened up about how they were feeling. It helped more than they expected." } },
 			{ Id = "Habits", Text = "Overhaul your lifestyle", Description = "Sleep, food, exercise.",

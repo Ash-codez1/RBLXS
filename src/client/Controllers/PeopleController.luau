@@ -1,7 +1,8 @@
 --[[
 	PeopleController  (StarterPlayerScripts.Client.Controllers.PeopleController)
 	The 👥 People panel: everyone in your life with their bond, plus actions.
-	You get People.ActionsPerTurn actions between decisions:
+	You get a few actions between decisions (People.FreeTime: usually 2,
+	fewer when you're busy, more when you take it easy):
 	  Spend time · Give a gift · Talk   (per person)
 	  Meet new friends · Look for love  (age 18+, when single)
 	The server validates and applies every action (LifeService → Lib/Actions).
@@ -41,12 +42,7 @@ local ERRORS = {
 local handle = nil
 local busy = false
 
-function PeopleController.ActionsLeft(life): number
-	if life.ActionTurn ~= #life.Decisions then
-		return People.ActionsPerTurn
-	end
-	return math.max(0, People.ActionsPerTurn - life.ActionsUsed)
-end
+PeopleController.ActionsLeft = People.ActionsLeft
 
 local function bondWord(bond: number): string
 	if bond >= 85 then
@@ -142,8 +138,12 @@ function render()
 	handle.Clear()
 	local narrow = UIController.IsNarrow()
 	local left = PeopleController.ActionsLeft(life)
+	local _, why = People.FreeTime(life)
 	handle.Subtitle.Text = ("%d action%s left before your next decision"):format(left, if left == 1 then "" else "s")
 	local scroll = handle.Scroll
+	if #why > 0 then
+		Create.Label({ Name = "FreeTimeWhy", Text = table.concat(why, "  ·  "), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = -1, Parent = scroll })
+	end
 
 	local top = Create("Frame", { Name = "Meet", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 50), LayoutOrder = 0, Parent = scroll })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = top

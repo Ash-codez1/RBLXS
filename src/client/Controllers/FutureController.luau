@@ -15,6 +15,7 @@ local Net = require(Shared.Net)
 local Futures = require(Shared.Util.Futures)
 local Format = require(Shared.Util.Format)
 local LifeStages = require(Shared.Data.LifeStages)
+local Careers = require(Shared.Data.Careers)
 local StatDefinitions = require(Shared.Data.StatDefinitions)
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
@@ -79,6 +80,10 @@ local function render()
 	for i, entry in ipairs(risks) do
 		bar(scroll, 30 + i, entry.Icon, entry.Title, entry.Pct, false)
 	end
+	local arrest = Careers.ArrestChance(life.Career.Id, life.Career.Level, life.Stats.Intelligence)
+	if arrest > 0 then
+		Create.Label({ Name = "ArrestRisk", Text = ("🚓 Crime career: about a %d%% chance every year of being caught. Getting caught means prison, and losing most of your money."):format(math.round(arrest * 100)), TextColor3 = Theme.Color.Negative, TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 45, Parent = scroll })
+	end
 
 	local journey = {}
 	for _, r in ipairs(life.Reveals) do
@@ -124,6 +129,27 @@ local function compareView(me, them)
 		local winner = if math.abs(a - b) < 5 then "🤝" elseif (a > b) == info.Positive then "⬅️" else "➡️"
 		Create.Label({ Text = ("%s %s   <b>%d%%</b>  %s  <b>%d%%</b>"):format(info.Icon, info.Title, a, winner, b), RichText = true, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 + i, Parent = scroll })
 	end
+	-- How each life got here: different choices, different futures.
+	heading(scroll, "HOW YOU EACH GOT HERE", 20)
+	local function story(card, who: string, order: number)
+		Create.Label({ Text = who, FontFace = Theme.Font.Bold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order, Parent = scroll })
+		local choices = card.KeyChoices or {}
+		for i, c in ipairs(choices) do
+			Create.Label({ Name = "Choice", Text = ("At %d: %s"):format(c.Age, c.Choice), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + i, Parent = scroll })
+		end
+		if #choices == 0 then
+			Create.Label({ Text = "No big choices yet.", TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + 1, Parent = scroll })
+		end
+		local became = table.clone(card.Traits or {})
+		for _, a in ipairs(card.Achievements or {}) do
+			table.insert(became, a)
+		end
+		if #became > 0 then
+			Create.Label({ Text = table.concat(became, " · "), TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.Gold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order + 5, Parent = scroll })
+		end
+	end
+	story(mine, "You", 21)
+	story(theirs, them.DisplayName, 28)
 	if mine.Stats and theirs.Stats then
 		heading(scroll, "STATS", 40)
 		for i, statName in ipairs(StatDefinitions.Order) do

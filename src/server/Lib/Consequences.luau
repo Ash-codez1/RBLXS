@@ -15,6 +15,8 @@
 		Career       = "Doctor" | "None", -- start a new career at level 1 (or lose your job)
 		Promote      = 1,               -- move up career levels
 		Retire       = true,            -- stop working; pension from PeakSalary
+		Arrest       = true,            -- caught: see Consequences.Arrest
+		FreeTime     = -1 | 1,          -- a choice only: less/more free time next turn (People.FreeTime)
 		Education    = "University",    -- raised only if higher than current
 		Partner      = true | false,    Married = true | false,   -- creates/ends named people
 		Children     = 1,               Friends = 2,
@@ -197,6 +199,39 @@ function Consequences.Promote(life, levels: number, summary)
 	return true
 end
 
+Consequences.ConfiscateShare = 0.6 -- of the money, when a criminal is caught
+
+--[[
+	Caught. The job ends, most of the money is confiscated, the years in
+	prison cost reputation, happiness and closeness, and it goes on the
+	record (flags Record + Jailed; a second time, JailedTwice). Used by the
+	Arrest effect and by the yearly arrest risk of crime careers (Lib/Yearly).
+]]
+function Consequences.Arrest(life, summary)
+	local career = life.Career
+	if career.Id ~= "None" and Careers.Info[career.Id] then
+		table.insert(summary.LifeChanges, "🚓 Arrested! No more " .. Careers.TitleAt(career.Id, career.Level))
+	else
+		table.insert(summary.LifeChanges, "🚓 Arrested!")
+	end
+	life.Career = { Id = "None", Level = 0, YearsInRole = 0 }
+	for _, flag in ipairs({ "Record", if life.Flags.Jailed then "JailedTwice" else "Jailed" }) do
+		if not life.Flags[flag] then
+			life.Flags[flag] = true
+			table.insert(summary.FlagsAdded, flag)
+		end
+	end
+	life.Flags.Criminal = nil
+	changeMoney(life, -life.Money * Consequences.ConfiscateShare, summary)
+	addStats(life, { Reputation = -18, Happiness = -10, Relationships = -5, Career = -10 }, summary, false)
+	for _, person in ipairs(life.People) do
+		if person.Role ~= "Ex" then
+			People.ChangeBond(person, -5)
+		end
+	end
+	table.insert(summary.LifeChanges, "⛓️ Spent time in prison")
+end
+
 -- Applies one Effects-shaped table (base effects or a single outcome).
 local function applyBlock(life, block, summary)
 	if block.Stats then
@@ -243,6 +278,9 @@ local function applyBlock(life, block, summary)
 			end
 			life.Career = { Id = "None", Level = 0, YearsInRole = 0 }
 		end
+	end
+	if block.Arrest == true then
+		Consequences.Arrest(life, summary)
 	end
 	if type(block.Career) == "string" then
 		setCareer(life, block.Career, summary)
@@ -474,7 +512,8 @@ end
 
 --[[
 	Consequence preview for the decision cards: direction + size of each base
-	stat effect, never exact numbers, and never what chance Outcomes do.
+	stat effect, never exact numbers, and never what chance Outcomes do
+	(except that one could get you arrested: that is always said plainly).
 	Returns { { Stat, Dir = 1|-1, Size = 1..3 } ... }, moneyDir, risky, tags
 	`tags` are short hints for big life changes ("💼 New career", "🏠 Home").
 ]]
@@ -529,6 +568,17 @@ function Consequences.Preview(effects)
 	end
 	if effects.Retire then
 		table.insert(tags, "🏖️ Retire")
+	end
+	if type(effects.FreeTime) == "number" and effects.FreeTime ~= 0 then
+		table.insert(tags, if effects.FreeTime < 0 then "⏳ Less free time" else "🌴 More free time")
+	end
+	-- Say so plainly when a choice could get you arrested.
+	local arrestRisk = effects.Arrest == true
+	for _, outcome in ipairs(effects.Outcomes or {}) do
+		arrestRisk = arrestRisk or outcome.Arrest == true
+	end
+	if arrestRisk then
+		table.insert(tags, "🚓 Risk of arrest")
 	end
 	if type(effects.Loan) == "table" then
 		table.insert(tags, "🏦 Loan " .. Format.Money(effects.Loan.Amount))

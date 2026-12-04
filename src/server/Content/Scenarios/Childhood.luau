@@ -81,6 +81,7 @@ return {
 				Text = "Do your homework first",
 				Description = "Get it out of the way.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Intelligence = 5, Reputation = 2, Happiness = -2 },
 					Traits = { Studious = 1 },
 					Story = "{name} finished every bit of homework before doing anything fun.",
@@ -331,6 +332,7 @@ return {
 				Text = "Practise music every day",
 				Description = "Melodies keep popping into your head.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Happiness = 4, Intelligence = 3, Popularity = 2 },
 					Traits = { Creative = 1 },
 					Flags = { "MusicTalent" },
@@ -489,6 +491,7 @@ return {
 				Text = "Grind to the top of the leaderboard",
 				Description = "Glory awaits.",
 				Effects = {
+					FreeTime = -1,
 					Stats = { Popularity = 5, Intelligence = 1, Health = -3 },
 					Flags = { "CompetitiveGamer" },
 					Story = "{name} climbed the leaderboard week after week.",
@@ -513,6 +516,7 @@ return {
 				Text = "Take a break from screens",
 				Description = "Touch some grass.",
 				Effects = {
+					FreeTime = 1,
 					Stats = { Health = 4, Happiness = -1 },
 					Story = "{name} decided to take a break and rediscovered their bike.",
 				},
