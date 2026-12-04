@@ -186,7 +186,7 @@ function renderCompare()
 				Create.Label({ Text = ("%s · age %d · %s · %s"):format(card.LifeName, card.Age, card.StageName, card.Career), TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = panel })
 				Create.Label({ Text = ("%s %s %d%%   %s %s %d%%"):format(top[1].Icon, top[1].Title, top[1].Pct, top[2].Icon, top[2].Title, top[2].Pct), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = panel })
 				if me and me.Card then
-					Components.Button({ Name = "CompareWith", Text = "Compare", Icon = "⚖️", Style = "Accent", Size = UDim2.fromOffset(180, 44), LayoutOrder = 5, Parent = panel, OnClick = function()
+					Components.Button({ Name = "CompareWith", Text = "Compare", Icon = "⚖️", Style = "Accent", Size = UDim2.fromOffset(180, Theme.TouchTarget), LayoutOrder = 5, Parent = panel, OnClick = function()
 						compareView(me, c)
 					end })
 				end

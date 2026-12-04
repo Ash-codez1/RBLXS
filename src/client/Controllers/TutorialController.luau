@@ -13,6 +13,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
@@ -86,6 +87,29 @@ function TutorialController.Skip()
 	task.spawn(Net.Invoke, "TutorialStep", "Done")
 end
 
+--[[
+	Exploring on a touch screen, Roblox's own controls are on screen: the
+	thumbstick takes the left 40% of the screen below its top third (the
+	bottom 40% in portrait) and the jump button sits in the bottom-right
+	corner (70 px, 95 px from the right, on screens up to 500 px; 120 px,
+	170 px from the right, on bigger ones). The tip goes at the top, under
+	the explore bar (`top`), in the gap between them.
+]]
+local function touchExplorePlacement(width: number, top: number): (Vector2, UDim2, number)
+	local virtual = UIController.GetVirtualSize()
+	if virtual.X <= virtual.Y then
+		return Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, top), width -- portrait: the controls are all at the bottom
+	end
+	local _, pixels = UIController.GetSafeArea()
+	local scale = UIController.GetScale()
+	local small = pixels == nil or math.min(pixels.X, pixels.Y) <= 500
+	local left = math.ceil(virtual.X * 0.4) + 8
+	local right = virtual.X - (if small then 95 else 170) / scale - 8
+	local w = math.clamp(math.floor(right - left), 340, width) -- 340 keeps both buttons on one row
+	local x = if right - left >= w then left + (right - left - w) / 2 else math.max(12, right - w)
+	return Vector2.new(0, 0), UDim2.fromOffset(math.floor(x), top), w
+end
+
 -- Shows tip `step` if it's the next one and the tutorial is on.
 function TutorialController.Show(step: number)
 	if not TutorialController.Active() or showing == step then
@@ -99,11 +123,16 @@ function TutorialController.Show(step: number)
 	local def = TutorialController.Steps[step]
 	local narrow = UIController.IsNarrow()
 	local width = math.min(460, UIController.GetVirtualSize().X - 24)
+	local anchor = Vector2.new(0.5, 1)
+	local position = if narrow then UDim2.new(0.5, 0, 1, -150) else UDim2.new(0.5, 0, 1, -24)
+	if UserInputService.TouchEnabled and UIController.Current() == "Explore" then
+		anchor, position, width = touchExplorePlacement(width, if narrow then 132 else 86)
+	end
 	local card = Create("CanvasGroup", {
 		Name = "TutorialTip",
 		BackgroundColor3 = Theme.Color.SurfaceHigher,
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = if narrow then UDim2.new(0.5, 0, 1, -150) else UDim2.new(0.5, 0, 1, -24),
+		AnchorPoint = anchor,
+		Position = position,
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 35,
@@ -112,13 +141,13 @@ function TutorialController.Show(step: number)
 	Create.List(Enum.FillDirection.Vertical, 8).Parent = card
 	Create.Label({ Name = "Title", Text = def.Title, FontFace = Theme.Font.Heavy, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 1, Parent = card })
 	Create.Label({ Name = "Text", Text = def.Text, TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 2, Parent = card })
-	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 3, Parent = card })
+	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), LayoutOrder = 3, Parent = card })
 	Create.List(Enum.FillDirection.Horizontal, 8).Parent = row
-	Components.Button({ Name = "GotIt", Text = "Got it", Style = "Primary", Size = UDim2.fromOffset(140, 42), TextSize = 17, LayoutOrder = 1, Parent = row, OnClick = function()
+	Components.Button({ Name = "GotIt", Text = "Got it", Style = "Primary", Size = UDim2.fromOffset(140, Theme.TouchTarget), TextSize = 17, LayoutOrder = 1, Parent = row, OnClick = function()
 		hide()
 		done(step)
 	end })
-	Components.Button({ Name = "SkipTutorial", Text = "Skip tutorial", Style = "Ghost", Size = UDim2.fromOffset(160, 42), TextSize = 16, LayoutOrder = 2, Parent = row, OnClick = TutorialController.Skip })
+	Components.Button({ Name = "SkipTutorial", Text = "Skip tutorial", Style = "Ghost", Size = UDim2.fromOffset(160, Theme.TouchTarget), TextSize = 16, LayoutOrder = 2, Parent = row, OnClick = TutorialController.Skip })
 	Create.Label({ Name = "Count", Text = ("Tip %d of %d"):format(step, #TutorialController.Steps), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 4, Parent = card })
 	Anim.Fade(card, true, 0.25)
 	bubble = card
@@ -127,13 +156,29 @@ function TutorialController.Show(step: number)
 	return true
 end
 
+-- Help → Replay the tutorial. The first tip waits until the saved progress
+-- really has been reset (a slow reply used to leave it hidden).
+local restartToken = 0
 function TutorialController.Restart()
 	localStep = 0
 	localDone = false
-	task.spawn(Net.Invoke, "TutorialStep", "Reset")
+	hide()
+	restartToken += 1
+	local token = restartToken
 	UIController.Show("Menu")
-	task.delay(0.5, function()
-		TutorialController.Show(1)
+	task.spawn(function()
+		Net.Invoke("TutorialStep", "Reset")
+		local deadline = os.clock() + 5
+		while os.clock() < deadline do
+			local t = tutorial()
+			if not t.Completed and (t.Step or 0) == 0 then
+				break
+			end
+			task.wait(0.1)
+		end
+		if token == restartToken then
+			TutorialController.Show(1)
+		end
 	end)
 end
 

@@ -57,6 +57,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
 local CoinRewards = require(Server.Lib.CoinRewards)
+local Lifetime = require(Server.Lib.Lifetime)
 local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
@@ -649,6 +650,7 @@ function resolveEvent(party)
 			table.insert(life.Shared, { Title = scenario.Title, Icon = scenario.Icon, With = others, Age = life.Age })
 			TableUtil.TrimArray(life.Shared, PartyService.MaxSharedMoments)
 			Consequences.SyncWealth(life)
+			Lifetime.Record(d, life)
 			summary.Applied.Wealth = nil
 			local coins = CoinRewards.Grant(d, Config.GroupEventCoins)
 			d.Lifetime.GroupDecisions += 1

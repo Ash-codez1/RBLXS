@@ -328,6 +328,32 @@ local function waitForMove(humanoid: Humanoid, timeout: number): boolean
 	return reached
 end
 
+--[[
+	Walks `humanoid` to `target`. Roblox ends a MoveTo after 8 seconds even
+	if the walker is still on its way, so longer walks re-issue it every
+	NPCService.MoveRefresh seconds. A walker that stops making progress
+	(blocked by a player or a wall) counts as stuck. Returns true on arrival.
+]]
+NPCService.MoveRefresh = 6
+function NPCService.WalkTo(humanoid: Humanoid, target: Vector3, timeout: number?): boolean
+	local root = humanoid.Parent and humanoid.Parent:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local deadline = os.clock() + (timeout or 60)
+	while os.clock() < deadline and humanoid.Parent do
+		local from = root and root.Position
+		humanoid:MoveTo(target)
+		if waitForMove(humanoid, NPCService.MoveRefresh) then
+			return true
+		end
+		if root and from then
+			local moved = Vector3.new(root.Position.X - from.X, 0, root.Position.Z - from.Z).Magnitude
+			if moved < 1 then
+				return false -- not getting anywhere
+			end
+		end
+	end
+	return false
+end
+
 local function walk(rig: Model, loop)
 	local humanoid = rig:FindFirstChildOfClass("Humanoid")
 	if not humanoid then
@@ -355,8 +381,7 @@ local function walk(rig: Model, loop)
 	local index = 2
 	while rig.Parent do
 		local target = points[index]
-		humanoid:MoveTo(target)
-		if not waitForMove(humanoid, 30) then
+		if not NPCService.WalkTo(humanoid, target, 60) then
 			-- Stuck (or blocked by a player): hop to the corner and carry on.
 			rig:PivotTo(CFrame.new(target + Vector3.new(0, 3, 0)))
 		end

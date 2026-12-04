@@ -83,21 +83,43 @@ local function myOffer(): { string }
 	return ids
 end
 
+--[[
+	Quick taps build on each other: each toggle changes the offer we're
+	asking for (not the last one the server confirmed), and only one
+	TradeSetOffer is on its way at a time, followed by the newest wish.
+]]
+local wanted: { string }? = nil -- the offer being asked for while a request is out
+local sending = false
+
 local function toggle(itemId: string)
 	if not state then
 		return
 	end
-	local ids = myOffer()
+	local ids = table.clone(wanted or myOffer())
 	local index = table.find(ids, itemId)
 	if index then
 		table.remove(ids, index)
 	else
 		table.insert(ids, itemId)
 	end
-	local ok, result = Net.Invoke("TradeSetOffer", state.SessionId, ids)
-	if not ok then
-		NotificationController.Notify({ Title = "🔄 Trade", Text = errorText(result), Kind = "Warning" })
+	wanted = ids
+	if sending then
+		return -- the request on its way is followed by this one
 	end
+	sending = true
+	while wanted and state do
+		local asking = wanted
+		local ok, result = Net.Invoke("TradeSetOffer", state.SessionId, asking)
+		if wanted == asking then
+			wanted = nil
+		end
+		if not ok then
+			wanted = nil
+			NotificationController.Notify({ Title = "🔄 Trade", Text = errorText(result), Kind = "Warning" })
+		end
+	end
+	wanted = nil
+	sending = false
 end
 
 local function itemChips(parent, items, order: number, empty: string)
@@ -183,7 +205,9 @@ local function openWindow()
 		render()
 		return
 	end
-	handle = UIController.OpenPanel({ Name = "TradeModal", Title = "🔄  Trade with " .. state.With.Name, Width = 800, Height = 660, OnClose = function()
+	-- Protected: a group decision arriving mid-trade waits instead of
+	-- replacing this panel (closing it would cancel the trade).
+	handle = UIController.OpenPanel({ Name = "TradeModal", Title = "🔄  Trade with " .. state.With.Name, Width = 800, Height = 660, Protected = true, OnClose = function()
 		if not closingFromServer and state then
 			Net.Invoke("TradeCancel", state.SessionId)
 		end

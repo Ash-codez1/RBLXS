@@ -4,6 +4,8 @@
 	automatically (see SettingsController). Works with mouse, touch and gamepad.
 ]]
 
+local UserInputService = game:GetService("UserInputService")
+
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 local Create = require(UILib.Create)
@@ -60,7 +62,7 @@ local function render()
 	end })
 
 	section(column, "🖥️  DISPLAY", nextOrder())
-	Components.Selector({ Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.Set("Graphics", v)
 	end })
 	Components.Slider({
@@ -79,22 +81,25 @@ local function render()
 		SettingsController.Set("ReduceAnimations", v)
 	end })
 
-	section(column, "🎮  CONTROLS", nextOrder())
-	Components.Slider({
-		Label = "Camera sensitivity",
-		Min = 0.2,
-		Max = 2,
-		Step = 0.1,
-		Value = SettingsController.Get("CameraSensitivity"),
-		Format = function(v)
-			return ("%.1fx"):format(v)
-		end,
-		LayoutOrder = nextOrder(),
-		Parent = column,
-		OnChanged = function(v)
-			SettingsController.Set("CameraSensitivity", v)
-		end,
-	})
+	-- Mouse camera speed (touch and gamepad camera speed live in Roblox's own menu).
+	if UserInputService.MouseEnabled then
+		section(column, "🎮  CONTROLS", nextOrder())
+		Components.Slider({
+			Label = "Camera sensitivity (mouse)",
+			Min = 0.2,
+			Max = 2,
+			Step = 0.1,
+			Value = SettingsController.Get("CameraSensitivity"),
+			Format = function(v)
+				return ("%.1fx"):format(v)
+			end,
+			LayoutOrder = nextOrder(),
+			Parent = column,
+			OnChanged = function(v)
+				SettingsController.Set("CameraSensitivity", v)
+			end,
+		})
+	end
 
 	section(column, "🔔  NOTIFICATIONS", nextOrder())
 	Components.Toggle({ Label = "Show notifications", Value = SettingsController.Get("Notifications"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
@@ -107,7 +112,7 @@ local function render()
 		{ Key = "ShareReveals", Label = "My Life Reveals" },
 		{ Key = "ShareHistory", Label = "My past lives" },
 	}) do
-		Components.Selector({ Label = entry.Label, Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy(entry.Key), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+		Components.Selector({ Width = width, Label = entry.Label, Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy(entry.Key), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 			SettingsController.SetPrivacy(entry.Key, v)
 		end })
 	end
@@ -123,7 +128,7 @@ local function render()
 	})
 
 	section(column, "🤝  WHO CAN SEND ME REQUESTS", nextOrder())
-	Components.Selector({ Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.SetPrivacy("Requests", v)
 	end })
 

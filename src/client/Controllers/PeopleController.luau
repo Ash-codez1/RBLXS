@@ -116,7 +116,7 @@ local function personRow(parent, life, person, order: number, narrow: boolean, c
 	local buttons = Create("Frame", {
 		Name = "Actions",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(if narrow then 0 else 330, 46),
+		Size = UDim2.fromOffset(if narrow then 0 else 330, Theme.TouchTarget),
 		AutomaticSize = if narrow then Enum.AutomaticSize.X else Enum.AutomaticSize.None,
 		AnchorPoint = if narrow then Vector2.new(0, 1) else Vector2.new(1, 0.5),
 		Position = if narrow then UDim2.fromScale(0, 1) else UDim2.fromScale(1, 0.5),
@@ -125,7 +125,7 @@ local function personRow(parent, life, person, order: number, narrow: boolean, c
 	Create.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = buttons
 	local options = if person.Role == "Ex" then { { "Talk", "💬 Talk" } } else { { "Time", "⏰ Time" }, { "Gift", "🎁 " .. Format.Money(People.GiftCost(life)) }, { "Talk", "💬 Talk" } }
 	for i, option in ipairs(options) do
-		local button = Components.Button({ Name = option[1], Text = option[2], Style = "Secondary", Size = UDim2.fromOffset(104, 44), TextSize = 17, LayoutOrder = i, Parent = buttons, OnClick = function()
+		local button = Components.Button({ Name = option[1], Text = option[2], Style = "Secondary", Size = UDim2.fromOffset(104, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = buttons, OnClick = function()
 			act("Interact", person.Id, option[1])
 		end })
 		if not canAct then

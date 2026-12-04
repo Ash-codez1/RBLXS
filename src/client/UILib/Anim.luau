@@ -90,17 +90,69 @@ end
 
 --[[
 	Repeating back-and-forth tween for ambient motion (skipped when reduced).
-	Returns a stop() function.
+	Returns a stop() function. Loops are remembered so that turning "Reduce
+	animations" on stops the ones already running (the menu backdrop starts
+	before saved settings load) and turning it off starts them again.
 ]]
+local loops = {} -- [loop] = true: { Inst, Props, Time, Tween? }
+
+local function startLoop(loop)
+	loop.Tween = TweenService:Create(loop.Inst, TweenInfo.new(loop.Time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), loop.Props)
+	loop.Tween:Play()
+end
+
+local function stopLoop(loop)
+	if loop.Tween then
+		loop.Tween:Cancel()
+		loop.Tween = nil
+	end
+end
+
+-- Forgets loops whose instance was destroyed (a finished reveal).
+local function prune()
+	for loop in pairs(loops) do
+		if loop.Inst.Parent == nil then
+			loops[loop] = nil
+		end
+	end
+end
+
 function Anim.Loop(inst: Instance, props: { [string]: any }, time: number)
-	if Anim.Reduced then
-		return function() end
+	prune()
+	local loop = { Inst = inst, Props = props, Time = time }
+	loops[loop] = true
+	if not Anim.Reduced then
+		startLoop(loop)
 	end
-	local tween = TweenService:Create(inst, TweenInfo.new(time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), props)
-	tween:Play()
 	return function()
-		tween:Cancel()
+		loops[loop] = nil
+		stopLoop(loop)
 	end
+end
+
+-- The "Reduce animations" setting.
+function Anim.SetReduced(reduced: boolean)
+	Anim.Reduced = reduced
+	prune()
+	for loop in pairs(loops) do
+		if reduced then
+			stopLoop(loop)
+		elseif not loop.Tween then
+			startLoop(loop)
+		end
+	end
+end
+
+-- How many ambient loops are moving right now (for tests).
+function Anim.ActiveLoops(): number
+	prune()
+	local count = 0
+	for loop in pairs(loops) do
+		if loop.Tween then
+			count += 1
+		end
+	end
+	return count
 end
 
 return Anim

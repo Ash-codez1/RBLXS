@@ -33,6 +33,14 @@ FriendsController.Priority = 50
 local frame: CanvasGroup
 local elsewhere = nil -- cached list of friends in other servers
 local busy = false
+local stateAt = os.clock() -- when the circle's state (and its cooldowns) arrived
+local tickToken = 0
+
+-- "Group decision (12s)" counting down from the cooldown the server sent.
+local function cooldownText(base: string, seconds: number): string
+	local left = math.max(0, math.ceil(seconds - (os.clock() - stateAt)))
+	return if left > 0 then ("%s (%ds)"):format(base, left) else base
+end
 
 local function heading(parent, text: string, order: number)
 	Create.Label({ Text = text, TextSize = Theme.TextSize.Tiny, FontFace = Theme.Font.Heavy, TextColor3 = Theme.Color.Primary, Size = UDim2.new(1, 0, 0, 28), TextYAlignment = Enum.TextYAlignment.Bottom, LayoutOrder = order, Parent = parent })
@@ -65,7 +73,7 @@ local function row(parent, order: number, title: string, subtitle: string, butto
 		list.Wraps = true
 		list.Parent = bar
 		for i, b in ipairs(buttons) do
-			local button = Components.Button({ Name = b.Name, Text = b.Text, Icon = b.Icon, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 170, 44), TextSize = 17, LayoutOrder = i, Parent = bar, OnClick = b.OnClick })
+			local button = Components.Button({ Name = b.Name, Text = b.Text, Icon = b.Icon, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 170, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = bar, OnClick = b.OnClick })
 			if b.Disabled then
 				Components.SetDisabled(button, true)
 			end
@@ -155,18 +163,41 @@ function render()
 			end
 			row(column, 2 + i, (if m.IsLeader then "👑 " else "") .. Avatar.Line(m.DisplayName, m.Style) .. (if m.UserId == me.UserId then " (you)" else ""), memberSummary(m), buttons)
 		end
-		local eventText = if state.EventActive then "Deciding…" elseif state.EventCooldown > 0 then ("Group decision (%ds)"):format(state.EventCooldown) else "Group decision"
+		local eventText = if state.EventActive then "Deciding…" else cooldownText("Group decision", state.EventCooldown)
 		row(column, 10, "Do something together", "Start a group decision for everyone to vote on, or watch everyone's futures in a Group Life Reveal.", {
 			{ Name = "StartGroupEvent", Text = eventText, Icon = "🎲", Style = "Primary", Width = 250, Disabled = state.EventActive, OnClick = function()
 				act("PartyStartEvent")
 			end },
-			{ Name = "StartGroupReveal", Text = if state.RevealCooldown > 0 then ("Group reveal (%ds)"):format(state.RevealCooldown) else "Group reveal", Icon = "🔮", Style = "Accent", Width = 230, OnClick = function()
+			{ Name = "StartGroupReveal", Text = cooldownText("Group reveal", state.RevealCooldown), Icon = "🔮", Style = "Accent", Width = 230, OnClick = function()
 				act("PartyStartReveal")
 			end },
 			{ Name = "LeaveCircle", Text = "Leave", Icon = "🚪", Width = 130, OnClick = function()
 				act("PartyLeave")
 			end },
 		})
+		-- The waits count down on screen (a new state or render stops this one).
+		tickToken += 1
+		local token = tickToken
+		local longest = math.max(if state.EventActive then 0 else state.EventCooldown, state.RevealCooldown)
+		if os.clock() - stateAt < longest then
+			task.spawn(function()
+				while token == tickToken and UIController.Current() == "Friends" do
+					task.wait(1)
+					local eventButton = column:FindFirstChild("StartGroupEvent", true)
+					local revealButton = column:FindFirstChild("StartGroupReveal", true)
+					if token ~= tickToken or not (eventButton and revealButton) then
+						return
+					end
+					if not state.EventActive then
+						Components.SetText(eventButton, "🎲  " .. cooldownText("Group decision", state.EventCooldown))
+					end
+					Components.SetText(revealButton, "🔮  " .. cooldownText("Group reveal", state.RevealCooldown))
+					if os.clock() - stateAt >= longest then
+						return
+					end
+				end
+			end)
+		end
 	end
 
 	-- Players here
@@ -239,7 +270,7 @@ function render()
 			})
 		end
 	end
-	Components.Button({ Name = "RefreshFriends", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(160, 44), LayoutOrder = 99, Parent = column, OnClick = function()
+	Components.Button({ Name = "RefreshFriends", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(160, Theme.TouchTarget), LayoutOrder = 99, Parent = column, OnClick = function()
 		elsewhere = nil
 		render()
 	end })
@@ -257,6 +288,7 @@ end
 
 function FriendsController.Start()
 	PartyController.Changed:Connect(function()
+		stateAt = os.clock()
 		if UIController.Current() == "Friends" then
 			render()
 		end

@@ -24,6 +24,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
 local CoinRewards = require(Server.Lib.CoinRewards)
+local Lifetime = require(Server.Lib.Lifetime)
 
 local DataService = require(script.Parent.DataService)
 
@@ -82,13 +83,13 @@ function CityEventService.Trigger(eventId: string?)
 			table.insert(pool, def)
 		end
 	end
-	if eventId and #pool == 0 then
-		pool = { Scenarios.CityById[eventId] }
+	if eventId and #pool == 0 and Scenarios.CityById[eventId] then
+		pool = { Scenarios.CityById[eventId] } -- asked for by name: a repeat is fine
+	end
+	if #pool == 0 then
+		return false, "NoEvent" -- an unknown id (NextInteger(1, 0) would throw)
 	end
 	local def = pool[rng:NextInteger(1, #pool)]
-	if not def then
-		return false, "NoEvent"
-	end
 	counter += 1
 	lastId = def.Id
 	local event = {
@@ -155,6 +156,8 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 		end
 		local lifeRng = Random.new((life.Seed + #life.Decisions * 17 + event.Id * 13) % 2147483646 + 1)
 		local summary = Consequences.Apply(life, event.Def.Effects, lifeRng, true, event.OutcomeIndex)
+		Consequences.SyncWealth(life)
+		Lifetime.Record(d, life)
 		summary.Applied.Wealth = nil
 		d.Lifetime.CityEvents += 1
 		result = {

@@ -16,6 +16,7 @@ local World = require(Shared.Data.World)
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 local Create = require(UILib.Create)
+local Components = require(UILib.Components)
 
 local DataController = require(script.Parent.DataController)
 local UIController = require(script.Parent.UIController)
@@ -123,7 +124,11 @@ end
 function MapController.Open()
 	local handle = UIController.OpenPanel({ Name = "MapModal", Title = "🗺️  " .. World.TownName, Width = 640, Height = 720 })
 	handle.Subtitle.Text = "Tap a place to get directions"
-	local size = math.min(540, UIController.GetVirtualSize().X - 80, UIController.GetVirtualSize().Y - 200)
+	local virtual = UIController.GetVirtualSize()
+	local size = math.min(540, virtual.X - 80, virtual.Y - 200)
+	-- On a short screen (a phone held sideways) the map is too small to tap
+	-- accurately, so the places are also listed as buttons under it.
+	local small = size < 320
 	local map = Create("Frame", { Name = "Map", BackgroundColor3 = Color3.fromHex("#3FA7D6"), Size = UDim2.fromOffset(size, size), LayoutOrder = 1, ClipsDescendants = true, Parent = handle.Scroll }, { Create.Corner(Theme.RadiusSmall) })
 	local grass = Color3.fromHex("#5DA34B")
 	rect(map, "LandNorth", -320, -320, 320, 150, size, grass)
@@ -149,11 +154,13 @@ function MapController.Open()
 			cell.BackgroundTransparency = if open then 0.25 else 0.55
 		end
 		Create.Corner(UDim.new(0, 6)).Parent = cell
-		local button = Create("TextButton", { Name = "Go", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = cell })
-		button.Activated:Connect(function()
-			UIController.ClosePanel()
-			MapController.SetWaypoint(d.Id)
-		end)
+		if not small then
+			local button = Create("TextButton", { Name = "Go", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = cell })
+			button.Activated:Connect(function()
+				UIController.ClosePanel()
+				MapController.SetWaypoint(d.Id)
+			end)
+		end
 		Create.Label({ Name = "Icon", Text = (if open then d.Icon else "🔒"), TextScaled = true, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromScale(0.25, 0.12), Size = UDim2.fromScale(0.5, 0.42), ZIndex = 4, Parent = cell })
 		Create.Label({ Name = "Name", Text = d.Name, TextScaled = true, FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Black, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromScale(0.05, 0.58), Size = UDim2.fromScale(0.9, 0.28), ZIndex = 4, Parent = cell })
 	end
@@ -175,7 +182,23 @@ function MapController.Open()
 		end
 	end)
 
-	Create.Label({ Name = "Legend", Text = ("🔴 You · 🔒 opens later in life (Downtown & Harbour at %d, University & Career Row at %d, Sunset Club at %d)"):format(World.StageAges[2], World.StageAges[3], World.StageAges[6]), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 2, Parent = handle.Scroll })
+	if small then
+		local inner = math.min(640, virtual.X - 24) - 40 - 14
+		local perRow = if inner >= 560 then 3 else 2
+		local placeWidth = math.floor((inner - 8 * (perRow - 1)) / perRow)
+		local places = Create("Frame", { Name = "Places", BackgroundTransparency = 1, Size = UDim2.fromOffset(inner, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = handle.Scroll })
+		local list = Create.List(Enum.FillDirection.Horizontal, 8)
+		list.Wraps = true
+		list.Parent = places
+		for i, d in ipairs(World.Districts) do
+			local open = World.IsUnlocked(d.Id, current)
+			Components.Button({ Name = "Place_" .. d.Id, Text = d.Name, Icon = if open then d.Icon else "🔒", Style = "Secondary", Size = UDim2.fromOffset(placeWidth, Theme.TouchTarget), TextSize = 16, LayoutOrder = i, Parent = places, OnClick = function()
+				UIController.ClosePanel()
+				MapController.SetWaypoint(d.Id)
+			end })
+		end
+	end
+	Create.Label({ Name = "Legend", Text = ("🔴 You · 🔒 opens later in life (Downtown & Harbour at %d, University & Career Row at %d, Sunset Club at %d)"):format(World.StageAges[2], World.StageAges[3], World.StageAges[6]), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 3, Parent = handle.Scroll })
 	return handle
 end
 

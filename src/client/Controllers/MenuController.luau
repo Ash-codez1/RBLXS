@@ -97,6 +97,7 @@ function MenuController.ContinueSlot(slotId: string)
 	local ok, reason = Net.Invoke("ContinueLife", slotId)
 	busy = false
 	if ok then
+		require(script.Parent.DecisionController).LifeChanging(slotId, false)
 		UIController.Show("Game")
 	else
 		NotificationController.Notify({ Title = "Couldn't continue", Text = errorText(reason), Kind = "Error" })
@@ -235,6 +236,11 @@ local function buildLifeCard(parent, width: number, life, layoutOrder: number)
 	return card
 end
 
+-- "🪙 120 coins · 3 lives lived" under the menu.
+local function coinsText(data): string
+	return ("🪙 %d coins · %d %s lived"):format(data.Coins, #data.LifeHistory, if #data.LifeHistory == 1 then "life" else "lives")
+end
+
 local function renderMenu()
 	Create.Clear(menuFrame, true)
 	local data = DataController.Get()
@@ -329,7 +335,7 @@ local function renderMenu()
 
 	Create.Label({
 		Name = "Coins",
-		Text = ("🪙 %d coins · %d %s lived"):format(data.Coins, #data.LifeHistory, if #data.LifeHistory == 1 then "life" else "lives"),
+		Text = coinsText(data),
 		TextSize = Theme.TextSize.Small,
 		TextColor3 = Theme.Color.Gold,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -438,7 +444,9 @@ local function slotCard(parent, slotId: string, index: number, life, width: numb
 				})
 				if confirmed then
 					local ok, reason = Net.Invoke("DeleteLife", slotId)
-					if not ok then
+					if ok then
+						require(script.Parent.DecisionController).LifeDeleted(slotId)
+					else
 						NotificationController.Notify({ Title = "Couldn't delete", Text = errorText(reason), Kind = "Error" })
 					end
 				end
@@ -504,17 +512,37 @@ local function renderNameEntry()
 	end)
 	local size = UIController.GetVirtualSize()
 	local width = math.min(580, size.X - 32)
+	-- Short screens (phones held sideways): a tighter panel that scrolls if it
+	-- still doesn't fit. Otherwise it sits centred under the header.
+	local short = size.Y < 560
+	local padding = if short then 18 else 26
+	local scroll = Layout.Scroll(nameFrame)
+	local spacer = Create("Frame", { Name = "Spacer", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 0), LayoutOrder = 0, Parent = scroll })
 	local panel = Components.Panel({
 		Name = "NamePanel",
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 20),
-		Padding = 26,
-		Parent = nameFrame,
+		LayoutOrder = 1,
+		Padding = padding,
+		Parent = scroll,
 	})
-	Create.List(Enum.FillDirection.Vertical, 14, Enum.HorizontalAlignment.Center).Parent = panel
-	Create.Label({ Text = "👶", TextSize = 54, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(1, 0, 0, 60), LayoutOrder = 1, Parent = panel })
+	local function centre()
+		local scale = UIController.GetScale()
+		local window, panelSize = scroll.AbsoluteWindowSize, panel.AbsoluteSize
+		if typeof(window) ~= "Vector2" or typeof(panelSize) ~= "Vector2" or scale <= 0 then
+			return
+		end
+		-- Free height inside the list (its padding is 8 + 24, the gap 12).
+		local free = (window.Y - panelSize.Y) / scale - 32 - 12
+		spacer.Size = UDim2.fromOffset(1, math.max(0, math.floor(free / 2)))
+	end
+	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(centre)
+	scroll:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(centre)
+	task.defer(centre)
+	Create.List(Enum.FillDirection.Vertical, if short then 10 else 14, Enum.HorizontalAlignment.Center).Parent = panel
+	if not short then
+		Create.Label({ Text = "👶", TextSize = 54, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(1, 0, 0, 60), LayoutOrder = 1, Parent = panel })
+	end
 	Create.Label({ Text = "Who will you become?", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, TextXAlignment = Enum.TextXAlignment.Center, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = panel })
 	Create.Label({ Text = "Choose a name for your new life. You'll start at age 5.", TextColor3 = Theme.Color.TextDim, TextXAlignment = Enum.TextXAlignment.Center, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = panel })
 
@@ -528,7 +556,7 @@ local function renderNameEntry()
 		TextSize = 28,
 		TextColor3 = Theme.Color.Text,
 		BackgroundColor3 = Theme.Color.Background,
-		Size = UDim2.new(1, 0, 0, 64),
+		Size = UDim2.new(1, 0, 0, if short then 56 else 64),
 		LayoutOrder = 4,
 		Parent = panel,
 	}, { Create.Corner(Theme.RadiusSmall), Create.Stroke(Theme.Color.Stroke, 2, 0.2) })
@@ -558,7 +586,7 @@ local function renderNameEntry()
 			table.insert(labels, perk.Icon .. " " .. perk.Name)
 		end
 		local about = nil
-		Components.Selector({ Label = ("🌟 Legacy level %d"):format(Legacy.Level(data.Lifetime.LivesCompleted)), Options = options, Labels = labels, Value = "None", LayoutOrder = 6, Parent = panel, OnChanged = function(value)
+		Components.Selector({ Width = width - padding * 2, Label = ("🌟 Legacy level %d"):format(Legacy.Level(data.Lifetime.LivesCompleted)), Options = options, Labels = labels, Value = "None", LayoutOrder = 6, Parent = panel, OnChanged = function(value)
 			perkChoice = if value == "None" then nil else value
 			about.Text = if perkChoice then "Reborn with " .. Legacy.ById[perkChoice].Description else "Start fresh, or be reborn with a perk from your past lives."
 		end })
@@ -567,7 +595,7 @@ local function renderNameEntry()
 
 	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = 8, Parent = panel })
 	Create.List(Enum.FillDirection.Horizontal, 12, Enum.HorizontalAlignment.Center).Parent = row
-	local half = math.floor((width - 52 - 12) / 2)
+	local half = math.floor((width - padding * 2 - 12) / 2)
 	Components.Button({
 		Text = "Random",
 		Icon = "🎲",
@@ -592,6 +620,7 @@ local function renderNameEntry()
 		busy = false
 		Components.SetDisabled(startButton, false)
 		if ok then
+			require(script.Parent.DecisionController).LifeChanging(pendingSlot, true)
 			UIController.Show("Game")
 		else
 			errorLabel.Text = errorText(result)
@@ -686,10 +715,15 @@ function MenuController.Start()
 			renderMenu()
 		end
 	end)
-	-- Keep the 🔔 count and 🎁 sparkle up to date without rebuilding the menu.
+	-- Keep the 🔔 count, 🎁 sparkle and coins up to date without rebuilding the menu.
 	local function refreshBadges()
 		if UIController.Current() ~= "Menu" then
 			return
+		end
+		local data = DataController.Get()
+		local coins = menuFrame:FindFirstChild("Coins", true)
+		if data and coins and coins:IsA("TextLabel") then
+			coins.Text = coinsText(data)
 		end
 		for _, item in ipairs(MENU_ITEMS) do
 			if item.TextFn and item.Id then

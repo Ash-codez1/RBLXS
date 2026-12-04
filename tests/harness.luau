@@ -33,6 +33,10 @@ local function fakeEvent()
 			end
 		end }
 	end
+	-- How many handlers are connected (for leak checks).
+	function event:_handlerCount(): number
+		return #handlers
+	end
 	function event:Fire(...)
 		for _, fn in ipairs(table.clone(handlers)) do
 			task.spawn(function(...)
@@ -77,6 +81,9 @@ function FakeRandom:NextNumber(min: number?, max: number?)
 	return x
 end
 function FakeRandom:NextInteger(min: number, max: number)
+	if max < min then
+		error("invalid argument #2 to 'NextInteger' (interval is empty)", 2) -- as on Roblox
+	end
 	return min + math.floor(self:_next() * (max - min + 1))
 end
 Harness.Random = FakeRandom
@@ -215,7 +222,9 @@ local function newInstance(className: string, name: string?)
 		Name = name or className,
 		Rotation = 0,
 		Visible = true,
-		Active = true,
+		-- As in Roblox: buttons, text boxes and scrolling frames take taps;
+		-- frames, labels and images let them through unless a script sets it.
+		Active = className == "TextButton" or className == "ImageButton" or className == "TextBox" or className == "ScrollingFrame",
 		Enabled = true,
 		BackgroundTransparency = 0,
 		GroupTransparency = 0,
@@ -267,6 +276,10 @@ local function newInstance(className: string, name: string?)
 	end
 	mt.__newindex = function(self, key, value)
 		if key == "Parent" then
+			if value ~= nil and rawget(self, "_destroyed") then
+				-- Roblox locks a destroyed instance's Parent.
+				error(("The Parent property of %s is locked, current parent: NULL, new parent %s"):format(tostring(rawget(self, "_props").Name), tostring(value.Name)), 2)
+			end
 			if parent then
 				local siblings = rawget(parent, "_children")
 				local i = table.find(siblings, self)
@@ -288,6 +301,10 @@ local function newInstance(className: string, name: string?)
 			local signal = rawget(self, "_signals")[key]
 			if signal then
 				signal:Fire()
+			end
+			local hook = rawget(self, "_onSet")
+			if hook then
+				hook(self, key)
 			end
 		end
 	end
@@ -382,12 +399,20 @@ end
 function Instance:GetAttributes()
 	return table.clone(rawget(self, "_attrs"))
 end
+-- Like Roblox: Destroying fires first (still in place), then the instance
+-- leaves its parent and every descendant is destroyed too.
 function Instance:Destroy()
-	self.Parent = nil
+	if rawget(self, "_destroyed") then
+		return
+	end
 	rawset(self, "_destroyed", true)
 	local destroying = rawget(self, "_events").Destroying
 	if destroying then
 		destroying:Fire()
+	end
+	self.Parent = nil
+	for _, child in ipairs(self:GetChildren()) do
+		child:Destroy()
 	end
 end
 function Instance:ClearAllChildren()
@@ -542,17 +567,50 @@ function Instance:GetExtentsSize()
 	local _, size = self:GetBoundingBox()
 	return size
 end
+--[[
+	Humanoid:MoveTo like Roblox: the humanoid walks at WalkSpeed; MoveToFinished
+	fires true when it gets there, or false if it hasn't after
+	Harness.MoveToTimeout (Roblox: 8 s), stopping where it had got to. A new
+	MoveTo replaces the old one from wherever the walker is by then.
+]]
+Harness.MoveToTimeout = 8
 function Instance:MoveTo(target)
 	if self.ClassName == "Humanoid" then
 		rawset(self, "_moveTarget", target)
 		local model = self.Parent
 		local root = model and model:FindFirstChild("HumanoidRootPart")
 		local finished = self.MoveToFinished
-		task.defer(function()
-			if root then
-				model:PivotTo(root.CFrame.Rotation + target + Math3D.Vector3.new(0, root.CFrame.Y - target.Y, 0))
+		if not root then
+			task.defer(function()
+				finished:Fire(true)
+			end)
+			return
+		end
+		local function place(point)
+			model:PivotTo(root.CFrame.Rotation + point + Math3D.Vector3.new(0, root.CFrame.Y - point.Y, 0))
+		end
+		local start = Math3D.Vector3.new(root.CFrame.X, target.Y, root.CFrame.Z)
+		local distance = (target - start).Magnitude
+		local speed = tonumber(self.WalkSpeed) or 16
+		local move = {}
+		rawset(self, "_move", move) -- a newer MoveTo replaces this walk where it has got to
+		local limit = Harness.MoveToTimeout
+		task.spawn(function()
+			local began = os.clock()
+			while rawget(self, "_move") == move do
+				task.wait(0.1)
+				if rawget(self, "_move") ~= move then
+					return
+				end
+				local elapsed = os.clock() - began
+				local arrived = elapsed * speed >= distance
+				place(if arrived then target else start:Lerp(target, math.min(1, elapsed * speed / math.max(distance, 1e-6))))
+				if arrived or elapsed >= limit then
+					rawset(self, "_move", nil)
+					finished:Fire(arrived)
+					return
+				end
 			end
-			finished:Fire(true)
 		end)
 	else
 		self:PivotTo(Math3D.CFrame.new(target))
@@ -903,6 +961,8 @@ function Harness.new(options)
 			GamepadEnabled = options.Gamepad == true,
 			TouchEnabled = options.Touch == true,
 			KeyboardEnabled = options.Touch ~= true,
+			MouseEnabled = options.Touch ~= true,
+			MouseDeltaSensitivity = 1,
 			GetLastInputType = function()
 				return if options.Gamepad then FakeEnum.UserInputType.Gamepad1 else FakeEnum.UserInputType.Keyboard
 			end,
@@ -1064,7 +1124,35 @@ function Harness.new(options)
 		Instance = { new = function(className)
 			local inst = newInstance(className)
 			if className == "ScreenGui" then
-				inst.AbsoluteSize = options.Viewport or Datatypes.Vector2.new(1280, 720)
+				local viewport = options.Viewport or Datatypes.Vector2.new(1280, 720)
+				inst.AbsoluteSize = viewport
+				inst.AbsolutePosition = Datatypes.Vector2.new(0, 0)
+				local safe = options.SafeInsets
+				if safe then
+					-- Roblox's top bar and the device's notch shrink ScreenGuis that
+					-- respect them: CoreUISafeInsets (the default) avoids both,
+					-- DeviceSafeInsets (or IgnoreGuiInset) only the notch, None neither.
+					local function refit(gui)
+						local mode = gui.ScreenInsets and gui.ScreenInsets.Name or "CoreUISafeInsets"
+						local top, bottom, left, right = 0, 0, 0, 0
+						if mode == "CoreUISafeInsets" and gui.IgnoreGuiInset ~= true then
+							top, bottom, left, right = safe.Top or 0, safe.Bottom or 0, safe.Left or 0, safe.Right or 0
+						elseif mode ~= "None" then
+							top, bottom, left, right = safe.DeviceTop or 0, safe.Bottom or 0, safe.Left or 0, safe.Right or 0
+						end
+						local size = Datatypes.Vector2.new(viewport.X - left - right, viewport.Y - top - bottom)
+						if size.X ~= gui.AbsoluteSize.X or size.Y ~= gui.AbsoluteSize.Y then
+							gui.AbsolutePosition = Datatypes.Vector2.new(left, top)
+							gui.AbsoluteSize = size
+						end
+					end
+					rawset(inst, "_onSet", function(gui, key)
+						if key == "ScreenInsets" or key == "IgnoreGuiInset" then
+							refit(gui)
+						end
+					end)
+					refit(inst)
+				end
 			end
 			return inst
 		end },
@@ -1185,7 +1273,9 @@ function Harness.replicate(server, client, name)
 	return copy
 end
 
-function Harness.bridge(server, client, serverPlayer)
+-- `latency` (seconds, optional): a round trip's delay, half each way, so a
+-- test sees the races a real network has (a reply arriving after the next tap).
+function Harness.bridge(server, client, serverPlayer, latency: number?)
 	local serverFolder = server.game.ReplicatedStorage:WaitForChild("Remotes")
 	local folder = newInstance("Folder", "Remotes")
 	for _, remote in ipairs(serverFolder:GetChildren()) do
@@ -1193,17 +1283,34 @@ function Harness.bridge(server, client, serverPlayer)
 		if remote.ClassName == "RemoteFunction" then
 			proxy.InvokeServer = function(_, ...)
 				local args = copy(table.pack(...))
+				if latency then
+					task.wait(latency / 2)
+				end
 				local results = table.pack(remote.OnServerInvoke(serverPlayer, table.unpack(args, 1, args.n)))
-				return table.unpack(copy(results), 1, results.n)
+				local out = copy(results)
+				if latency then
+					task.wait(latency / 2)
+				end
+				return table.unpack(out, 1, results.n)
 			end
 		else
 			-- Several clients can be bridged to one server (multiplayer tests).
 			remote.Bridges = remote.Bridges or {}
 			remote.Bridges[serverPlayer] = proxy
+			remote.Latency = remote.Latency or {}
+			remote.Latency[serverPlayer] = latency
 			remote.Bridge = function(target, ...)
 				local clientProxy = remote.Bridges[target]
 				if clientProxy then
-					clientProxy.OnClientEvent:Fire(table.unpack(copy(table.pack(...))))
+					local args = copy(table.pack(...))
+					local delay = remote.Latency[target]
+					if delay then
+						task.delay(delay / 2, function()
+							clientProxy.OnClientEvent:Fire(table.unpack(args, 1, args.n))
+						end)
+					else
+						clientProxy.OnClientEvent:Fire(table.unpack(args, 1, args.n))
+					end
 				end
 			end
 		end

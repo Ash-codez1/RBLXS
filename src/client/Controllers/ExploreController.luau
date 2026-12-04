@@ -375,7 +375,8 @@ local function render()
 	Components.Button({ Name = "Menu", Text = "≡", Style = "Secondary", Size = UDim2.fromOffset(50, 50), TextSize = 28, Parent = top, OnClick = function()
 		UIController.Show("Menu")
 	end })
-	local rightWidth = if narrow then 50 else 236 + 8 + 130
+	-- Narrow screens: Map and Next are square icon buttons on the first row.
+	local rightWidth = if narrow then 50 + 8 + 50 else 236 + 8 + 130
 	local identity = Create("Frame", { Name = "Identity", BackgroundTransparency = 1, Position = UDim2.fromOffset(62, 0), Size = UDim2.new(1, -(62 + rightWidth + (if narrow then 8 else 300)), 0, 50), Parent = top })
 	if narrow then
 		identity.Size = UDim2.new(1, -(62 + rightWidth + 8), 0, 50)
@@ -398,7 +399,7 @@ local function render()
 	refs.Money.Name = "Money"
 	refs.Actions = Components.Chip({ Text = "", Height = 40, LayoutOrder = 2, Parent = chips })
 	refs.Actions.Name = "ActionsLeft"
-	Components.Button({ Name = "Map", Text = if narrow then "🗺️ Map" else "Map", Icon = if narrow then nil else "🗺️", Style = "Secondary", Size = UDim2.fromOffset(if narrow then 110 else 130, if narrow then 40 else 50), TextSize = 18, LayoutOrder = 3, Parent = if narrow then chips else right, OnClick = function()
+	Components.Button({ Name = "Map", Text = if narrow then "🗺️" else "Map", Icon = if narrow then nil else "🗺️", Style = "Secondary", Size = UDim2.fromOffset(if narrow then 50 else 130, 50), TextSize = if narrow then 24 else 18, LayoutOrder = 3, Parent = right, OnClick = function()
 		controller("MapController").Open()
 	end })
 	refs.Next = Components.Button({ Name = "NextDecision", Text = "", Style = "Primary", Size = UDim2.fromOffset(if narrow then 50 else 236, 50), TextSize = if narrow then 24 else 19, LayoutOrder = 4, Parent = right, OnClick = function()
@@ -493,7 +494,8 @@ local function onClose()
 end
 
 function ExploreController.Init()
-	frame = UIController.NewScreen("Explore", { Backdrop = false, OnOpen = onOpen, OnClose = onClose })
+	-- Back: gamepad B leaves Lifeville for wherever you came from.
+	frame = UIController.NewScreen("Explore", { Back = true, Backdrop = false, OnOpen = onOpen, OnClose = onClose })
 	HUDController.AddAction({ Id = "Explore", Icon = "🌆", Order = 1, Style = "Primary", OnClick = ExploreController.Enter })
 	ProximityPromptService.Enabled = false
 end

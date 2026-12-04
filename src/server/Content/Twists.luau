@@ -30,7 +30,7 @@ return {
 	-- ===== Rescues =====
 	{ Id = "TW_Inheritance", Kind = "Rescue", Icon = "📜", Title = "A Secret Inheritance", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" },
 		Effects = { Money = 150000, Stats = { Happiness = 8 }, Story = "A letter from a lawyer: a relative {name} had never met had left them $150,000." } },
-	{ Id = "TW_Partnership", Kind = "Rescue", Icon = "🤝", Title = "The Offer of a Lifetime", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" }, Requires = { HasCareer = false },
+	{ Id = "TW_Partnership", Kind = "Rescue", Icon = "🤝", Title = "The Offer of a Lifetime", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" }, Requires = { HasCareer = false, NotFlags = { "Retired" } },
 		Effects = { Career = "BusinessOwner", Promote = 1, Money = 20000, Stats = { Happiness = 8, Career = 8 }, Story = "An old friend offered {name} a partnership in their thriving business. Life turned around overnight." } },
 	{ Id = "TW_NewCircle", Kind = "Rescue", Icon = "🎊", Title = "A New Circle", Stages = { TEEN, YOUNG, ADULT, MID }, Counters = { "Lonely", "Struggling" },
 		Effects = { Friends = 3, Meet = "BestFriend", Stats = { Happiness = 10, Relationships = 10 }, Story = "A chance invitation led {name} into a warm, welcoming group of new friends." } },

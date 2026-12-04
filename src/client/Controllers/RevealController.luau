@@ -38,6 +38,7 @@ local RevealController = {}
 RevealController.Priority = 46
 
 local gui: ScreenGui
+local releaseFocus: (() -> ())? = nil -- hands the gamepad selection back when the reveal ends
 local root: Frame
 local uiScale: UIScale
 local playing = false
@@ -54,11 +55,33 @@ local function screenSize(): Vector2
 	return absolute
 end
 
+-- The reveal fills the whole screen; its buttons stay inside the safe area
+-- (clear of the notch and Roblox's buttons). Returns the top and right
+-- insets in this GUI's units.
+local function safeInsets(): (number, number)
+	local position, safeSize = UIController.GetSafeArea()
+	local absolute = screenSize()
+	if not position or not safeSize or not absolute then
+		return 0, 0
+	end
+	local scale = UIController.GetScale()
+	return math.max(0, position.Y / scale), math.max(0, (absolute.X - position.X - safeSize.X) / scale)
+end
+
+local skip: GuiObject? = nil
+local function placeSkip()
+	if skip and skip.Parent then
+		local top, right = safeInsets()
+		skip.Position = UDim2.new(1, -16 - math.ceil(right), 0, 16 + math.ceil(top))
+	end
+end
+
 local function layout()
 	local scale = UIController.GetScale()
 	uiScale.Scale = scale
 	local absolute = screenSize()
 	root.Size = UDim2.fromOffset(math.floor(absolute.X / scale), math.floor(absolute.Y / scale))
+	placeSkip()
 end
 
 local function size(): Vector2
@@ -160,7 +183,7 @@ local function skipButton()
 		Name = "RevealSkip",
 		Text = "Skip ▶▶",
 		Style = "Ghost",
-		Size = UDim2.fromOffset(130, 46),
+		Size = UDim2.fromOffset(130, Theme.TouchTarget),
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -16, 0, 16),
 		TextSize = 18,
@@ -170,6 +193,8 @@ local function skipButton()
 		end,
 	})
 	button.ZIndex = 30
+	skip = button
+	placeSkip()
 	return button
 end
 
@@ -404,6 +429,7 @@ end
 -- ===== Session control =====
 local function begin()
 	playing = true
+	UIController.HoldPanels("Reveal", true) -- a group vote waits rather than open unseen underneath
 	session.Fast = false
 	session.Skip = false
 	gui.Enabled = true
@@ -420,12 +446,21 @@ local function begin()
 	stage.ZIndex = 2
 	skipButton()
 	layout()
+	-- The gamepad selection moves to Skip, so A can't press a hidden choice underneath.
+	releaseFocus = UIController.PushFocusRegion(root, function()
+		return skip
+	end)
 end
 
 local function finish()
 	playing = false
 	gui.Enabled = false
 	Create.Clear(root)
+	if releaseFocus then
+		releaseFocus()
+		releaseFocus = nil
+	end
+	UIController.HoldPanels("Reveal", false)
 	require(script.Parent.ShowcaseController).End() -- never leave the camera flying
 end
 
@@ -438,8 +473,18 @@ function RevealController.Skip()
 end
 
 -- ===== Stage reveal =====
+-- Reveals take turns: one that arrives while another is showing (your stage
+-- reveal during a Group Life Reveal) plays after it rather than being lost.
+local function waitTurn(limit: number): boolean
+	local waited = 0
+	while playing and waited < limit do
+		waited += task.wait(0.25)
+	end
+	return not playing
+end
+
 function RevealController.PlayStage(reveal)
-	if playing then
+	if not waitTurn(180) then
 		return
 	end
 	begin()
@@ -556,7 +601,7 @@ end
 
 function RevealController.PlayFinal(entry, options)
 	options = options or {}
-	if playing then
+	if not waitTurn(180) then
 		return "Menu"
 	end
 	begin()
@@ -634,6 +679,51 @@ function RevealController.PlayFinal(entry, options)
 		end
 		worth.Text = Format.Money(entry.NetWorth)
 		pause(1.6)
+	end
+
+	-- 4b. How happy it was (money isn't everything)
+	local happiness = entry.Stats and tonumber(entry.Stats.Happiness)
+	if happiness then
+		happiness = math.clamp(math.round(happiness), 0, 100)
+	end
+	if not session.Skip and happiness then
+		local s4b = newStep()
+		local c4b = column(s4b, width)
+		label(c4b, { Text = "How happy you were", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+		local face = if happiness >= 80 then "😄" elseif happiness >= 60 then "🙂" elseif happiness >= 40 then "😌" elseif happiness >= 20 then "😔" else "😢"
+		local score = label(c4b, { Name = "RevealHappiness", Text = face .. " 0", FontFace = Theme.Font.Heavy, TextSize = 64, TextColor3 = StatDefinitions.Info.Happiness.Color, LayoutOrder = 2 })
+		label(c4b, { Text = "happiness out of 100", TextColor3 = Theme.Color.TextDim, LayoutOrder = 3 })
+		local verdict = if happiness >= 80 then "A truly happy life. You found what mattered to you."
+			elseif happiness >= 60 then "A happy life, with plenty to smile about."
+			elseif happiness >= 40 then "Ups and downs, like most lives. You made it through."
+			elseif happiness >= 20 then "A hard road. Not every life is easy, and that's okay."
+			else "A difficult life. Next time, maybe a different path?"
+		label(c4b, { Text = verdict, TextSize = Theme.TextSize.H3, LayoutOrder = 4 })
+		local others = {}
+		for _, statName in ipairs({ "Health", "Relationships" }) do
+			local value = tonumber(entry.Stats[statName])
+			if value then
+				value = math.round(value)
+				local info = StatDefinitions.Info[statName]
+				table.insert(others, ("%s %s %d"):format(info.Icon, info.DisplayName, value))
+			end
+		end
+		if tonumber(entry.Overall) then
+			table.insert(others, ("⭐ Life score %d"):format(math.round(entry.Overall)))
+		end
+		if #others > 0 then
+			label(c4b, { Text = table.concat(others, "   ·   "), TextColor3 = Theme.Color.TextDim, LayoutOrder = 5 })
+		end
+		local steps = 30
+		for i = 1, steps do
+			if session.Fast or session.Skip then
+				break
+			end
+			score.Text = ("%s %d"):format(face, math.floor(happiness * i / steps + 0.5))
+			task.wait(1 / 30)
+		end
+		score.Text = ("%s %d"):format(face, happiness)
+		pause(1.8)
 	end
 
 	-- 5. Achievements, moments, mistakes
@@ -718,11 +808,7 @@ end
 -- ===== Group Life Reveal (a Life Circle watches together) =====
 function RevealController.PlayGroup(payload)
 	-- If another reveal is showing (e.g. your own stage reveal), wait for it.
-	local waited = 0
-	while playing and waited < 90 do
-		waited += task.wait(0.25)
-	end
-	if playing then
+	if not waitTurn(90) then
 		return
 	end
 	begin()

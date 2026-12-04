@@ -113,13 +113,21 @@ local function progressOf(life): number
 	return math.clamp((life.Age - 5) / (Futures.FinalAge - 5), 0, 1)
 end
 
--- Per-year stat drift since the previous reveal (dampened), or 0.
+-- Per-year stat drift since the previous reveal (dampened), or 0. At a
+-- reveal itself the newest snapshot was just taken at today's age, so the
+-- trend is measured from the latest snapshot taken at an earlier age.
 local function drift(life, stat: string): number
-	local last = life.Reveals and life.Reveals[#life.Reveals]
-	if not last or not last.Stats or not last.Age or last.Age >= life.Age then
+	local reveals = life.Reveals
+	if not reveals then
 		return 0
 	end
-	return (life.Stats[stat] - (last.Stats[stat] or life.Stats[stat])) / (life.Age - last.Age)
+	for i = #reveals, 1, -1 do
+		local snapshot = reveals[i]
+		if snapshot.Stats and snapshot.Age and snapshot.Age < life.Age then
+			return (life.Stats[stat] - (snapshot.Stats[stat] or life.Stats[stat])) / (life.Age - snapshot.Age)
+		end
+	end
+	return 0
 end
 
 -- Health lost to ageing between now and 85 (mirrors Lib/Yearly).
@@ -302,17 +310,17 @@ end
 	Re-run the fitter after big balance or content changes.
 ]]
 Futures.Calibration = {
-	Millionaire = { 0.282, 0.802, -2.901 },
-	Career = { 0.343, 0.303, -3.433 },
-	Family = { -2.505, 0.712, 0.299 },
-	Fame = { 1.289, 1.647, -3.191 },
-	Genius = { 0.729, 3.992, -2.043 },
-	Healthy = { -0.204, 0.973, -0.941 },
-	Respected = { 2.522, 2.555, -3.029 },
-	Content = { -0.013, 0.940, -0.852 },
-	Adventurer = { 0.572, 1.507, -2.094 },
-	Struggling = { -1.345, 0.761, 1.918 },
-	Lonely = { -2.767, 0.447, -0.779 },
+	Millionaire = { 0.324, 0.829, -3.040 },
+	Career = { -0.232, 0.234, -2.651 },
+	Family = { -2.563, 0.694, 0.247 },
+	Fame = { 0.460, 1.139, -2.277 },
+	Genius = { -1.238, 2.369, 0.824 },
+	Healthy = { -0.537, 0.652, -0.560 },
+	Respected = { 0.431, 1.798, -1.424 },
+	Content = { -0.438, 0.663, -0.101 },
+	Adventurer = { 0.287, 1.131, -2.263 },
+	Struggling = { -1.366, 0.466, 1.027 },
+	Lonely = { -2.809, 0.308, -0.494 },
 }
 
 local function logit(prob: number): number

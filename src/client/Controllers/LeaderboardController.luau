@@ -115,24 +115,26 @@ function render()
 	list.Wraps = true
 	list.Parent = boards
 	for i, board in ipairs(Leaderboards.List) do
-		Components.Button({ Name = "Board_" .. board.Id, Text = board.Name, Icon = board.Icon, Style = if board.Id == boardId then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 240 else 196, 44), TextSize = 16, LayoutOrder = i, Parent = boards, OnClick = function()
+		Components.Button({ Name = "Board_" .. board.Id, Text = board.Name, Icon = board.Icon, Style = if board.Id == boardId then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 240 else 196, Theme.TouchTarget), TextSize = 16, LayoutOrder = i, Parent = boards, OnClick = function()
 			if not loading then
 				boardId = board.Id
 				render()
 			end
 		end })
 	end
-	local scopes = Create("Frame", { Name = "Scopes", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 46), LayoutOrder = 2, Parent = column })
+	local scopes = Create("Frame", { Name = "Scopes", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, Theme.TouchTarget), LayoutOrder = 2, Parent = column })
 	Create.List(Enum.FillDirection.Horizontal, 8).Parent = scopes
+	-- Three buttons share the row on narrow screens.
+	local scopeWidth = math.min(160, math.floor((width - 16) / 3))
 	for i, s in ipairs({ { "Global", "🌍" }, { "Friends", "🤝" } }) do
-		Components.Button({ Name = "Scope_" .. s[1], Text = s[1], Icon = s[2], Style = if scope == s[1] then "Accent" else "Secondary", Size = UDim2.fromOffset(160, 44), TextSize = 17, LayoutOrder = i, Parent = scopes, OnClick = function()
+		Components.Button({ Name = "Scope_" .. s[1], Text = s[1], Icon = s[2], Style = if scope == s[1] then "Accent" else "Secondary", Size = UDim2.fromOffset(scopeWidth, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = scopes, OnClick = function()
 			if not loading then
 				scope = s[1]
 				render()
 			end
 		end })
 	end
-	Components.Button({ Name = "Refresh", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(140, 44), TextSize = 16, LayoutOrder = 3, Parent = scopes, OnClick = function()
+	Components.Button({ Name = "Refresh", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(math.min(140, scopeWidth), Theme.TouchTarget), TextSize = 16, LayoutOrder = 3, Parent = scopes, OnClick = function()
 		cache[boardId .. ":" .. scope] = nil
 		render()
 	end })

@@ -80,5 +80,12 @@ Theme.NarrowWidth = 900 -- below this virtual width, layouts stack vertically
 
 -- Minimum touch target in virtual pixels.
 Theme.TouchTarget = 48
+-- On touch screens the UI is never drawn smaller than this, so a standard
+-- 48-pixel control stays at least 40 points: comfortable for a fingertip
+-- on a phone held either way.
+Theme.TouchMinScale = 0.85
+-- A bigger "UI scale" setting can't squeeze the screen narrower than this
+-- many virtual pixels (the narrowest width every screen is built for).
+Theme.MinVirtualWidth = 400
 
 return Theme

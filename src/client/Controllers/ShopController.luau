@@ -311,6 +311,14 @@ function renderGrid()
 	end
 end
 
+local function hasStoreItems(): boolean
+	return storeInfo ~= nil and (#storeInfo.Products > 0 or #storeInfo.Passes > 0)
+end
+
+local function getCoinsButton(parent: Instance)
+	return Components.Button({ Name = "GetCoins", Text = "Get Coins", Icon = "🪙", Style = "Accent", Size = UDim2.fromOffset(188, 50), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), TextSize = 18, Parent = parent, OnClick = openCoins })
+end
+
 local function render()
 	Create.Clear(frame, true)
 	local header = Layout.Header(frame, "Shop", function()
@@ -328,7 +336,7 @@ local function render()
 
 	-- Search + get coins
 	local top = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 50), LayoutOrder = 1, Parent = column })
-	local hasStore = storeInfo ~= nil and (#storeInfo.Products > 0 or #storeInfo.Passes > 0)
+	local hasStore = hasStoreItems()
 	local search = Create("TextBox", {
 		Name = "ShopSearch",
 		Text = query,
@@ -350,7 +358,7 @@ local function render()
 		end
 	end)
 	if hasStore then
-		Components.Button({ Name = "GetCoins", Text = "Get Coins", Icon = "🪙", Style = "Accent", Size = UDim2.fromOffset(188, 50), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), TextSize = 18, Parent = top, OnClick = openCoins })
+		getCoinsButton(top)
 	end
 
 	-- Category tabs
@@ -369,7 +377,7 @@ local function render()
 			Text = c.Name,
 			Icon = c.Icon,
 			Style = if selected then "Primary" else "Secondary",
-			Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 160, 44),
+			Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 160, Theme.TouchTarget),
 			TextSize = 16,
 			LayoutOrder = i,
 			Parent = tabs,
@@ -399,8 +407,12 @@ function ShopController.Init()
 			local ok, info = Net.Invoke("GetStoreInfo")
 			if ok then
 				storeInfo = info
-				if UIController.Current() == "Shop" then
-					render()
+				-- All the reply adds is the Get Coins button: put it in place, so
+				-- a search being typed (and a phone's keyboard) isn't disturbed.
+				local search = UIController.Current() == "Shop" and frame:FindFirstChild("ShopSearch", true)
+				if search and hasStoreItems() and not search.Parent:FindFirstChild("GetCoins") then
+					search.Size = UDim2.new(1, -200, 1, 0)
+					getCoinsButton(search.Parent)
 				end
 			end
 		end)

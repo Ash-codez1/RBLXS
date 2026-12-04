@@ -79,7 +79,7 @@ local function buttonRow(parent, order: number, buttons)
 	list.Wraps = true
 	list.Parent = frame
 	for i, b in ipairs(buttons) do
-		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 150, 46), TextSize = 17, LayoutOrder = i, Parent = frame, OnClick = b.OnClick })
+		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 150, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = frame, OnClick = b.OnClick })
 		if b.Disabled then
 			Components.SetDisabled(button, true)
 		end

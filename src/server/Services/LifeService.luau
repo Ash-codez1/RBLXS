@@ -46,6 +46,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local ScenarioPicker = require(Server.Lib.ScenarioPicker)
 local RandomEvents = require(Server.Lib.RandomEvents)
+local Lifetime = require(Server.Lib.Lifetime)
 local Yearly = require(Server.Lib.Yearly)
 local Actions = require(Server.Lib.Actions)
 local Reveal = require(Server.Lib.Reveal)
@@ -347,9 +348,13 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 		local yearly = Yearly.Advance(l, prevAge, years, rngFor(l, 5), summary)
 		l.Age = newAge
 
-		-- 3. Maybe something unexpected happens.
+		-- 3. Maybe something unexpected happens. The decision that finishes a
+		-- stage has moved the clock into the next one, so its event comes from
+		-- there: one from the finished stage would happen at the wrong age, and
+		-- any follow-up it opens would have no decisions left to appear in.
 		local eventPayload = nil
-		local event = RandomEvents.Roll(l, Scenarios.Events, rngFor(l, 3))
+		local eventStage = if stageCompleted and l.Stage < LifeStages.Count then l.Stage + 1 else l.Stage
+		local event = RandomEvents.Roll(l, Scenarios.Events, rngFor(l, 3), eventStage)
 		if event then
 			local eventSummary = Consequences.Apply(l, event.Effects, rngFor(l, 4))
 			table.insert(l.Events, event.Id)
@@ -404,8 +409,7 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 		Consequences.SyncWealth(l)
 		local wealthChange = l.Stats.Wealth - wealthStart
 		summary.Applied.Wealth = if math.abs(wealthChange) >= 0.05 then wealthChange else nil
-		d.Lifetime.HighestNetWorth = math.max(d.Lifetime.HighestNetWorth, Consequences.NetWorth(l))
-		LifeService.RecordMilestones(d, l)
+		Lifetime.Record(d, l)
 
 		outcome = {
 			ScenarioId = scenarioId,
@@ -470,21 +474,16 @@ local function runAction(player: Player, fn, ...)
 		-- an argument list would be cut down to its first value.)
 		args[args.n + 1] = rngFor(l, salt)
 		ok, result = fn(l, table.unpack(args, 1, args.n + 1))
+		if ok then
+			Lifetime.Record(d, l)
+		end
 	end)
 	return ok, if type(result) == "table" then TableUtil.DeepCopy(result) else result
 end
 
--- Lifetime records for achievements and profiles: careers, homes and cars
--- ever held (any life), and the highest career level reached.
+-- Lifetime records for achievements and profiles (see Lib/Lifetime).
 function LifeService.RecordMilestones(d, l)
-	local lifetime = d.Lifetime
-	if l.Career and l.Career.Id ~= "None" then
-		lifetime.CareersHeld[l.Career.Id] = true
-	end
-	lifetime.TopCareerLevel = math.max(lifetime.TopCareerLevel or 0, l.PeakCareerLevel or 0, l.Career and l.Career.Level or 0)
-	for assetId in pairs(l.Assets or {}) do
-		lifetime.AssetsOwned[assetId] = true
-	end
+	Lifetime.Record(d, l)
 end
 
 -- Lifeville world actions. WorldService validates where the player is first

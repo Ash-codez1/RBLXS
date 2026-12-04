@@ -76,17 +76,31 @@ end
 local function actionBarWidth(): number
 	return #actions * 50 + math.max(0, #actions - 1) * 8
 end
-local function isCompact(): boolean
+-- "Wide": one row. "Compact": two rows (name and buttons, then money and
+-- stats). "Stacked" (phones held upright): the buttons get a row of their own
+-- so the name still fits.
+local function hudMode(): string
+	local x = UIController.GetVirtualSize().X
+	if x < 640 then
+		return "Stacked"
+	end
 	local needed = 50 + 220 + 140 + 120 + 120 + 250 + 14 * 6 + actionBarWidth() + 48
-	return UIController.GetVirtualSize().X < needed
+	return if x < needed then "Compact" else "Wide"
 end
 local function hudHeight(): number
-	return if isCompact() then 118 else 74
+	local mode = hudMode()
+	return if mode == "Stacked" then 202 elseif mode == "Compact" then 118 else 74
 end
 
--- Compact layouts use slightly smaller buttons so every action still fits.
-local function actionBar(parent, compact: boolean?)
-	local button, gap = if compact then 44 else 50, if compact then 6 else 8
+-- Compact layouts space the buttons a little closer so every action still
+-- fits; `room` (stacked layout) shrinks them further to fit the row, never
+-- below 40 points on screen.
+local function actionBar(parent, compact: boolean?, room: number?)
+	local button, gap = if compact then Theme.TouchTarget else 50, if compact then 6 else 8
+	if room and #actions > 0 then
+		local minimum = math.ceil(40 / math.max(UIController.GetScale(), 0.01))
+		button = math.max(minimum, math.min(button, math.floor((room + gap) / #actions) - gap))
+	end
 	local width = #actions * button + math.max(0, #actions - 1) * gap
 	local bar = Create("Frame", { Name = "Actions", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, button), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Parent = parent })
 	Create.List(Enum.FillDirection.Horizontal, gap, Enum.HorizontalAlignment.Right).Parent = bar
@@ -107,7 +121,7 @@ local function render()
 	Create.Clear(hud, true)
 	refs = {}
 	local size = UIController.GetVirtualSize()
-	local compact = isCompact()
+	local mode = hudMode()
 	local height = hudHeight()
 
 	hud.Size = UDim2.new(1, -24, 0, height)
@@ -137,10 +151,10 @@ local function render()
 		refs[statName] = Components.StatBar({ Name = statName, Icon = info.Icon, DisplayName = info.DisplayName, Color = info.Color, Compact = true, Size = UDim2.fromOffset(width, 40), LayoutOrder = order, Parent = parent })
 	end
 
-	if not compact then
+	if mode == "Wide" then
 		local row = Create("Frame", { Name = "Row", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = hud })
 		Create.List(Enum.FillDirection.Horizontal, 14, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center).Parent = row
-		-- Widths budgeted in isCompact(): below that width the HUD uses two rows.
+		-- Widths budgeted in hudMode(): below that width the HUD uses two rows.
 		menuButton(row, 1)
 		identityBlock(row, 220, 2)
 		chip(row, "Money", 3)
@@ -149,20 +163,36 @@ local function render()
 		chip(row, "Occupation", 6)
 		actionBar(hud)
 	else
+		local stacked = mode == "Stacked"
 		local top = Create("Frame", { Name = "Top", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 50), Parent = hud })
 		menuButton(top, 1).Position = UDim2.fromOffset(0, 0)
-		local barWidth = actionBar(top, true)
-		local identity = identityBlock(top, size.X - 24 - 24 - 50 - barWidth - 28, 2)
+		local barWidth = 0
+		if stacked then
+			local actionsRow = Create("Frame", { Name = "ActionsRow", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), Position = UDim2.fromOffset(0, 56), Parent = hud })
+			actionBar(actionsRow, true, size.X - 48)
+			local buttons = actionsRow:FindFirstChild("Actions") :: Frame
+			buttons.AnchorPoint = Vector2.new(0.5, 0)
+			buttons.Position = UDim2.fromScale(0.5, 0)
+		else
+			barWidth = actionBar(top, true) + 14
+		end
+		local identity = identityBlock(top, size.X - 24 - 24 - 64 - barWidth, 2)
 		identity.Position = UDim2.fromOffset(64, 0)
 
-		local bottom = Create("Frame", { Name = "Bottom", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 42), Position = UDim2.fromOffset(0, 56), Parent = hud })
+		local bottom = Create("Frame", { Name = "Bottom", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 42), Position = UDim2.fromOffset(0, if stacked then 110 else 56), Parent = hud })
 		Create.List(Enum.FillDirection.Horizontal, 12, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center).Parent = bottom
 		chip(bottom, "Money", 1)
-		local statWidth = if size.X < 700 then 110 else 140
+		-- Room left beside the money chip (~150 wide) on narrow phones.
+		local statWidth = if size.X < 700 then math.clamp(math.floor((size.X - 48 - 150 - 24) / 2), 80, 110) else 140
 		bar(bottom, "Happiness", statWidth, 2)
 		bar(bottom, "Health", statWidth, 3)
 		if size.X >= 760 then
 			chip(bottom, "Occupation", 4)
+		elseif stacked then
+			-- Phones held upright: the occupation gets a slim line of its own.
+			local line = Create("Frame", { Name = "Occupation", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), Position = UDim2.fromOffset(4, 156), Parent = hud })
+			Create.Label({ Name = "Label", Text = "", TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false, Parent = line })
+			refs.Occupation = line
 		end
 	end
 end

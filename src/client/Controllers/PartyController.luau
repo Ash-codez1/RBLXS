@@ -10,6 +10,8 @@
 	  • shows city-event invitations with Join / Skip, and a summary
 ]]
 
+local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -79,6 +81,30 @@ local function setState(newState)
 end
 
 -- ===== Small prompt cards (invites, city events) =====
+--[[
+	A card never takes the gamepad selection by itself (A would answer it
+	in the middle of a choice). Y jumps to the newest card's buttons, and
+	the selection goes back where it was when the card closes.
+]]
+local openCards = {} -- oldest first: { Card, FirstButton }
+local beforeCard: GuiObject? = nil -- what was selected before Y
+
+local function answerKey(_, inputState)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	local newest = openCards[#openCards]
+	if not newest then
+		return Enum.ContextActionResult.Pass
+	end
+	local selected = GuiService.SelectedObject
+	if not (selected and selected:IsDescendantOf(newest.Card)) then
+		beforeCard = selected
+	end
+	UIController.Focus(newest.FirstButton)
+	return Enum.ContextActionResult.Sink
+end
+
 local function promptCard(name: string, title: string, body: string, seconds: number, buttons)
 	local card = Create("CanvasGroup", {
 		Name = name,
@@ -91,21 +117,39 @@ local function promptCard(name: string, title: string, body: string, seconds: nu
 	Create.Label({ Text = title, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H3, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = card })
 	Create.Label({ Text = body, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = card })
 	local timer = Create.Label({ Name = "Timer", Text = "", TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, LayoutOrder = 3, Parent = card })
-	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = 4, Parent = card })
+	local row = Create("Frame", { Name = "Buttons", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), LayoutOrder = 4, Parent = card })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = row
+	-- The buttons share the row, so they fit however narrow the card is.
+	local share = 1 / math.max(1, #buttons)
+	local gapShare = math.ceil(10 * (#buttons - 1) * share)
 	local done = false
+	local entry = { Card = card, FirstButton = nil }
 	local function close()
 		if done then
 			return
 		end
 		done = true
+		local index = table.find(openCards, entry)
+		if index then
+			table.remove(openCards, index)
+		end
+		if #openCards == 0 then
+			ContextActionService:UnbindAction("CYL_AnswerPrompt")
+		end
+		local selected = GuiService.SelectedObject
+		if selected and selected:IsDescendantOf(card) then
+			local back = beforeCard
+			beforeCard = nil
+			GuiService.SelectedObject = nil
+			UIController.Focus(back) -- or the screen's own default, if that's gone
+		end
 		Anim.Fade(card, false, 0.2)
 		task.delay(0.3, function()
 			card:Destroy()
 		end)
 	end
 	for i, b in ipairs(buttons) do
-		Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or (if i == 1 then "Primary" else "Secondary"), Size = UDim2.fromOffset(b.Width or 170, 46), TextSize = 18, LayoutOrder = i, Parent = row, OnClick = function()
+		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or (if i == 1 then "Primary" else "Secondary"), Size = UDim2.new(share, -gapShare, 1, 0), TextSize = 18, LayoutOrder = i, Parent = row, OnClick = function()
 			if done then
 				return
 			end
@@ -114,13 +158,17 @@ local function promptCard(name: string, title: string, body: string, seconds: nu
 				task.spawn(b.OnClick)
 			end
 		end })
+		entry.FirstButton = entry.FirstButton or button
 	end
+	table.insert(openCards, entry)
+	ContextActionService:BindAction("CYL_AnswerPrompt", answerKey, false, Enum.KeyCode.ButtonY)
 	Anim.Fade(card, true, 0.2)
 	AudioController.Play("Notify")
 	task.spawn(function()
 		local deadline = os.clock() + seconds
 		while not done and os.clock() < deadline do
-			timer.Text = ("%ds left"):format(math.ceil(deadline - os.clock()))
+			local hint = if UIController.UsingGamepad() then "  ·  🎮 Y to answer" else ""
+			timer.Text = ("%ds left"):format(math.ceil(deadline - os.clock())) .. hint
 			task.wait(0.5)
 		end
 		close()
@@ -228,23 +276,28 @@ function renderVote()
 			if Components.OnClickSound then
 				Components.OnClickSound()
 			end
-			vote.MyVote = choice.Id
+			local current = vote
+			local before = current.MyVote
+			current.MyVote = choice.Id
 			renderVote()
 			local ok, result = Net.Invoke("PartyVote", payload.EventId, choice.Id)
 			if not ok then
 				NotificationController.Notify({ Title = "Vote not counted", Text = PartyController.ErrorText(result), Kind = "Warning" })
+				-- The ✅ goes back to what the server actually has.
+				if vote == current and current.MyVote == choice.Id and not current.Result then
+					current.MyVote = before
+					renderVote()
+				end
 			end
 		end)
 	end
 end
 
-local function onGroupEvent(payload)
-	vote = { Payload = payload, Votes = {}, MyVote = nil, Deadline = os.clock() + (payload.Seconds or 40) }
+local function openVote(current)
+	local payload = current.Payload
 	local handle = UIController.OpenPanel({ Name = "GroupEventModal", Title = payload.Icon .. "  Group Decision: " .. payload.Title, Width = 760 })
-	vote.Handle = handle
-	AudioController.Play("Notify")
+	current.Handle = handle
 	renderVote()
-	local current = vote
 	task.spawn(function()
 		while vote == current and handle.IsOpen() and not current.Result do
 			local left = math.max(0, math.ceil(current.Deadline - os.clock()))
@@ -252,6 +305,21 @@ local function onGroupEvent(payload)
 			task.wait(0.5)
 		end
 	end)
+end
+
+local function onGroupEvent(payload)
+	vote = { Payload = payload, Votes = {}, MyVote = nil, Deadline = os.clock() + (payload.Seconds or 40) }
+	local current = vote
+	AudioController.Play("Notify")
+	-- Mid-trade or mid-reveal, the vote waits until the player is free.
+	local now = UIController.OpenPanelWhenFree(function()
+		if vote == current and not current.Result and os.clock() < current.Deadline then
+			openVote(current)
+		end
+	end)
+	if not now then
+		NotificationController.Notify({ Title = payload.Icon .. " Group decision", Text = ("Your Life Circle is voting on “%s”. The vote opens as soon as you're free."):format(payload.Title), Kind = "Important", Duration = 5 })
+	end
 end
 
 local function onGroupVote(update)
@@ -278,11 +346,7 @@ local function changeLines(result)
 	return parts
 end
 
-local function onGroupResult(result)
-	local handle = if vote and vote.Payload.EventId == result.EventId and vote.Handle.IsOpen() then vote.Handle else nil
-	if vote and vote.Payload.EventId == result.EventId then
-		vote.Result = result
-	end
+local function showResult(result, handle)
 	if not handle then
 		handle = UIController.OpenPanel({ Name = "GroupEventModal", Title = result.Icon .. "  Group Decision: " .. result.Title, Width = 760 })
 	end
@@ -306,6 +370,26 @@ local function onGroupResult(result)
 	AudioController.Play("Positive")
 end
 
+local function onGroupResult(result)
+	local current = if vote and vote.Payload.EventId == result.EventId then vote else nil
+	if current then
+		current.Result = result
+		if current.Handle and current.Handle.IsOpen() then
+			showResult(result, current.Handle)
+			return
+		end
+	end
+	-- The result waits the same way, unless a newer vote has started by then.
+	local now = UIController.OpenPanelWhenFree(function()
+		if vote == nil or vote == current or vote.Result ~= nil then
+			showResult(result)
+		end
+	end)
+	if not now then
+		NotificationController.Notify({ Title = result.Icon .. " Group decision made", Text = "The group chose: " .. result.ChoiceText .. ". The full story opens as soon as you're free.", Kind = "Info", Duration = 5 })
+	end
+end
+
 -- ===== City events =====
 local function onCityEvent(event)
 	if not event.Eligible then
@@ -315,7 +399,7 @@ local function onCityEvent(event)
 		return
 	end
 	promptCard("City" .. event.EventId, event.Icon .. " " .. event.Title, event.Description, event.Seconds or 45, {
-		{ Name = "CityJoin", Text = event.JoinText, Width = 220, OnClick = function()
+		{ Name = "CityJoin", Text = event.JoinText, OnClick = function()
 			local ok, result = Net.Invoke("CityEventRespond", event.EventId, true)
 			if ok and result.Joined then
 				local lines = changeLines(result)
@@ -324,7 +408,7 @@ local function onCityEvent(event)
 				NotificationController.Notify({ Title = "Couldn't join", Text = PartyController.ErrorText(result), Kind = "Warning" })
 			end
 		end },
-		{ Name = "CitySkip", Text = event.SkipText, Width = 220, OnClick = function()
+		{ Name = "CitySkip", Text = event.SkipText, OnClick = function()
 			Net.Invoke("CityEventRespond", event.EventId, false)
 		end },
 	})

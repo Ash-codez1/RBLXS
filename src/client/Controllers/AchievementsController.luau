@@ -101,7 +101,7 @@ local function renderAchievements(column, data, width: number)
 		table.insert(entries, c)
 	end
 	for i, c in ipairs(entries) do
-		Components.Button({ Name = "Filter_" .. (c.Id or "All"), Text = c.Name, Icon = c.Icon, Style = if category == c.Id then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 140, 40), TextSize = 15, LayoutOrder = i, Parent = filters, OnClick = function()
+		Components.Button({ Name = "Filter_" .. (c.Id or "All"), Text = c.Name, Icon = c.Icon, Style = if category == c.Id then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 140, Theme.TouchTarget), TextSize = 15, LayoutOrder = i, Parent = filters, OnClick = function()
 			category = c.Id
 			AchievementsController.Render()
 		end })

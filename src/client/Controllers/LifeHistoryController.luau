@@ -185,11 +185,19 @@ function openDetail(entry)
 	lines(scroll, journeyLines, 60)
 end
 
+-- Replays a finished life's reveal. Its end card: Live Again starts a new
+-- life, Life History opens the history, Close goes back to where you were.
 function LifeHistoryController.Replay(entry)
 	task.spawn(function()
 		local action = RevealController.PlayFinal(entry, { Replay = true })
 		if action == "Again" then
 			UIController.Show("SlotSelect", "New")
+		elseif action == "History" then
+			if UIController.Current() == "LifeHistory" then
+				openDetail(entry) -- already here: back to the life you were looking at
+			else
+				UIController.Show("LifeHistory")
+			end
 		end
 	end)
 end

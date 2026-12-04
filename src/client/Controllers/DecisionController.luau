@@ -51,10 +51,16 @@ local selected = nil
 local outcome = nil
 local pendingEvent = nil -- event waiting to be shown after the outcome
 local shownEvent = nil -- event card currently on screen
+local currentSlot: string? = nil -- the save slot of the life being played
+-- Outcomes the player left unread, kept per save slot: leaving mid-outcome
+-- and opening another life must never show this life's result there.
+local parked: { [string]: { Outcome: any, Pending: any, Shown: any } } = {}
 local busy = false
 local cards: { [string]: TextButton } = {}
 local confirmBar: Frame? = nil
+local confirmBeside = false -- the confirm panel sits beside the cards (phones held sideways)
 local continueButton: GuiButton? = nil
+local firstOpenCard: GuiButton? = nil -- where the gamepad selection starts on a scenario
 local requestToken = 0
 
 -- Invokes the server, waiting and retrying briefly if we were rate-limited
@@ -81,7 +87,9 @@ local function newView(): Frame
 	end
 	cards = {}
 	confirmBar = nil
+	confirmBeside = false
 	continueButton = nil
+	firstOpenCard = nil
 	local v = Create("Frame", { Name = "View", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content })
 	view = v
 	return v
@@ -247,13 +255,33 @@ end
 
 local confirmChoice
 
+local PICK_HINT = "👆 Tap a choice to pick it."
+
+-- Beside the cards, the panel stays up: a hint until a choice is picked.
+local function setConfirmReady(ready: boolean)
+	if not confirmBar then
+		return
+	end
+	for _, name in ipairs({ "Confirm", "Cancel" }) do
+		local button = confirmBar:FindFirstChild(name, true)
+		if button then
+			Components.SetDisabled(button :: GuiButton, not ready)
+		end
+	end
+end
+
 local function clearSelection()
 	selected = nil
 	for _, card in pairs(cards) do
 		setCardHighlight(card, "Normal")
 	end
 	if confirmBar then
-		confirmBar.Visible = false
+		if confirmBeside then
+			(confirmBar:FindFirstChild("Choice") :: TextLabel).Text = PICK_HINT
+			setConfirmReady(false)
+		else
+			confirmBar.Visible = false
+		end
 	end
 end
 
@@ -282,6 +310,7 @@ local function selectChoice(choice)
 	if confirmBar then
 		local label = confirmBar:FindFirstChild("Choice") :: TextLabel
 		label.Text = "You chose: <b>" .. choice.Text .. "</b>"
+		setConfirmReady(true)
 		confirmBar.Visible = true
 		Anim.Pop(confirmBar, 0.9, 0.25)
 		UIController.Focus(confirmBar:FindFirstChild("Confirm", true) :: GuiObject)
@@ -366,13 +395,17 @@ function renderScenario(animateIn: boolean?)
 	local v = newView()
 	local vs = UIController.GetVirtualSize()
 	local narrow = UIController.IsNarrow()
-	local width = math.min(1180, vs.X - 32)
+	-- Phones held sideways have room beside the cards but not under them, so
+	-- the confirm panel goes on the right instead of covering the list.
+	local beside = vs.Y < 500 and vs.X >= 640
+	local sideWidth = 250
+	local width = math.min(1180, vs.X - 32 - (if beside then sideWidth + 12 else 0))
 
 	local scroll = Create("ScrollingFrame", {
 		Name = "Scroll",
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
+		Size = if beside then UDim2.new(1, -(sideWidth + 12), 1, 0) else UDim2.fromScale(1, 1),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 6,
@@ -381,7 +414,7 @@ function renderScenario(animateIn: boolean?)
 		Parent = v,
 	})
 	Create.List(Enum.FillDirection.Vertical, 18, Enum.HorizontalAlignment.Center).Parent = scroll
-	Create.Padding(6, 16, if narrow then 150 else 110, 16).Parent = scroll
+	Create.Padding(6, 16, if beside then 24 elseif narrow then 150 else 110, 16).Parent = scroll
 
 	-- Header: icon, title, age/stage line, description.
 	local header = Create("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = scroll })
@@ -421,6 +454,7 @@ function renderScenario(animateIn: boolean?)
 	-- Choice cards: a responsive grid on wide screens, a list on narrow ones.
 	local choicesFrame = Create("Frame", { Name = "Choices", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = scroll })
 	local count = #scenario.Choices
+	local grid, cellWidth, minHeight = nil, 0, 0
 	if narrow then
 		Create.List(Enum.FillDirection.Vertical, 12, Enum.HorizontalAlignment.Center).Parent = choicesFrame
 	else
@@ -429,9 +463,10 @@ function renderScenario(animateIn: boolean?)
 		if count == 4 and columns == 3 then
 			columns = 2
 		end
-		local cellWidth = math.floor((width - gap * (columns - 1)) / columns)
-		Create("UIGridLayout", {
-			CellSize = UDim2.fromOffset(cellWidth, if columns >= 4 then 250 else 210),
+		cellWidth = math.floor((width - gap * (columns - 1)) / columns)
+		minHeight = if columns >= 4 then 250 else 210
+		grid = Create("UIGridLayout", {
+			CellSize = UDim2.fromOffset(cellWidth, minHeight),
 			CellPadding = UDim2.fromOffset(gap, gap),
 			HorizontalAlignment = Enum.HorizontalAlignment.Center,
 			SortOrder = Enum.SortOrder.LayoutOrder,
@@ -439,43 +474,74 @@ function renderScenario(animateIn: boolean?)
 		})
 	end
 	local firstOpen
+	local built = {}
 	for i, choice in ipairs(scenario.Choices) do
 		local card = buildCard(choicesFrame, choice, not narrow)
+		table.insert(built, card)
 		if not choice.Locked and not firstOpen then
 			firstOpen = card
+			firstOpenCard = card
 		end
 		if animateIn ~= false then
 			Anim.Pop(card, 0.85, 0.3 + i * 0.06)
 		end
 	end
+	if grid then
+		-- Grid cells grow to fit the card with the most text (a long choice in
+		-- a narrow column would otherwise spill out of its card). Measured in
+		-- the card's own units, so the UI scale and the pop-in don't matter.
+		local function fit()
+			local tallest = 0
+			for _, card in ipairs(built) do
+				local body = card:FindFirstChild("Body")
+				local list = body and body:FindFirstChildOfClass("UIListLayout")
+				local measured, size = list and list.AbsoluteContentSize, card.AbsoluteSize
+				if measured and size and size.X > 0 then
+					tallest = math.max(tallest, measured.Y * cellWidth / size.X)
+				end
+			end
+			local height = math.max(minHeight, math.ceil(tallest) + 32) -- + the body's padding
+			if grid.Parent and grid.CellSize.Y.Offset ~= height then
+				grid.CellSize = UDim2.fromOffset(cellWidth, height)
+			end
+		end
+		for _, card in ipairs(built) do
+			local list = card.Body:FindFirstChildOfClass("UIListLayout")
+			list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit)
+			card:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+		end
+		fit()
+	end
 
-	-- Confirm bar pinned to the bottom of the content area.
+	-- Confirm bar pinned to the bottom of the content area (or beside the cards).
+	local stacked = narrow or beside
 	local barWidth = math.min(700, vs.X - 32)
 	local bar = Components.Panel({
 		Name = "ConfirmBar",
-		Size = UDim2.fromOffset(barWidth, if narrow then 126 else 80),
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -12),
+		Size = if beside then UDim2.new(0, sideWidth, 1, -12) else UDim2.fromOffset(barWidth, if narrow then 126 else 80),
+		AnchorPoint = if beside then Vector2.new(1, 0) else Vector2.new(0.5, 1),
+		Position = if beside then UDim2.new(1, -12, 0, 6) else UDim2.new(0.5, 0, 1, -12),
 		Color = Theme.Color.SurfaceHigh,
 		Padding = 12,
 		Parent = v,
 	})
 	bar.ZIndex = 10
-	bar.Visible = false
+	bar.Visible = beside
 	Create.Label({
 		Name = "Choice",
 		RichText = true,
-		Text = "",
+		Text = if beside then PICK_HINT else "",
 		TextSize = Theme.TextSize.Body,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextWrapped = narrow,
-		Size = if narrow then UDim2.new(1, 0, 0, 44) else UDim2.new(1, -300, 1, 0),
+		TextWrapped = stacked,
+		TextYAlignment = if beside then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center,
+		Size = if beside then UDim2.new(1, 0, 1, -64) elseif narrow then UDim2.new(1, 0, 0, 44) else UDim2.new(1, -300, 1, 0),
 		Parent = bar,
 	})
 	local buttons = Create("Frame", {
 		Name = "Buttons",
 		BackgroundTransparency = 1,
-		Size = if narrow then UDim2.new(1, 0, 0, 54) else UDim2.new(0, 290, 1, 0),
+		Size = if stacked then UDim2.new(1, 0, 0, 54) else UDim2.new(0, 290, 1, 0),
 		AnchorPoint = Vector2.new(1, 1),
 		Position = UDim2.fromScale(1, 1),
 		Parent = bar,
@@ -485,10 +551,14 @@ function renderScenario(animateIn: boolean?)
 		clearSelection()
 		UIController.Focus(firstOpen)
 	end })
-	Components.Button({ Name = "Confirm", Text = "Confirm", Icon = "✓", Style = "Primary", Size = if narrow then UDim2.new(1, -66, 0, 54) else UDim2.fromOffset(220, 54), LayoutOrder = 2, Parent = buttons, OnClick = function()
+	Components.Button({ Name = "Confirm", Text = "Confirm", Icon = "✓", Style = "Primary", Size = if stacked then UDim2.new(1, -66, 0, 54) else UDim2.fromOffset(220, 54), LayoutOrder = 2, Parent = buttons, OnClick = function()
 		confirmChoice()
 	end })
 	confirmBar = bar
+	confirmBeside = beside
+	if beside then
+		setConfirmReady(false)
+	end
 
 	if selected then
 		local keep = selected
@@ -822,8 +892,8 @@ function confirmChoice()
 	end
 
 	local ok, result = invoke("MakeChoice", scenario.Id, choice.Id)
-	busy = false
 	if not ok then
+		busy = false
 		if result == "WrongScenario" or result == "NoLife" or result == "ChoiceLocked" then
 			-- Our view was out of date (e.g. money was spent in the Money panel).
 			DecisionController.Next()
@@ -834,13 +904,17 @@ function confirmChoice()
 		end
 		return
 	end
-	AudioController.Play(if (result.Applied.Happiness or 0) >= 0 then "Positive" else "Negative")
-	task.wait(if Anim.Reduced then 0 else 0.3)
+	-- The choice is made. Until the outcome shows, a second Enter or number
+	-- key must not confirm it again (that sent a stale MakeChoice and skipped
+	-- straight past the outcome).
 	outcome = result
 	pendingEvent = result.Event
 	scenario = nil
 	selected = nil
-	if UIController.Current() == "Game" then
+	AudioController.Play(if (result.Applied.Happiness or 0) >= 0 then "Positive" else "Negative")
+	task.wait(if Anim.Reduced then 0 else 0.3)
+	busy = false
+	if UIController.Current() == "Game" and outcome == result then
 		renderOutcome(true)
 	end
 end
@@ -891,6 +965,36 @@ function DecisionController.Refresh()
 	end
 end
 
+--[[
+	The menu calls this when the player is about to play the life in `slotId`
+	(continuing it, or a new life there). An unread outcome of the life being
+	left is put aside for its slot, and the chosen life's own one comes back.
+]]
+function DecisionController.LifeChanging(slotId: string, isNewLife: boolean)
+	local leaving = currentSlot or (DataController.Get() and DataController.Get().ActiveSlot)
+	if leaving and outcome then
+		parked[leaving] = { Outcome = outcome, Pending = pendingEvent, Shown = shownEvent }
+	end
+	outcome, pendingEvent, shownEvent = nil, nil, nil
+	if isNewLife then
+		parked[slotId] = nil -- a new life replaces whatever was there
+	end
+	local saved = parked[slotId]
+	if saved then
+		parked[slotId] = nil
+		outcome, pendingEvent, shownEvent = saved.Outcome, saved.Pending, saved.Shown
+	end
+	currentSlot = slotId
+end
+
+-- A deleted life's unread outcome goes with it.
+function DecisionController.LifeDeleted(slotId: string)
+	parked[slotId] = nil
+	if currentSlot == slotId then
+		outcome, pendingEvent, shownEvent = nil, nil, nil
+	end
+end
+
 function DecisionController.GetMode(): string
 	return mode
 end
@@ -903,13 +1007,25 @@ local KEY_INDEX = {
 	[Enum.KeyCode.Five] = 5,
 }
 
+-- What the gamepad should select on the Game screen right now.
+local function preferredFocus(): GuiObject?
+	if mode == "Scenario" then
+		local confirm = selected and confirmBar and confirmBar.Visible and confirmBar:FindFirstChild("Confirm", true)
+		return (confirm or firstOpenCard) :: GuiObject?
+	elseif mode == "Outcome" or mode == "Event" then
+		return continueButton
+	end
+	return nil
+end
+
 function DecisionController.Init()
 	content = HUDController.Content :: Frame
+	UIController.SetScreenOptions("Game", { DefaultFocus = preferredFocus })
 end
 
 function DecisionController.Start()
 	HUDController.Opened:Connect(function()
-		-- Returning mid-way restores exactly where the player was.
+		-- Returning mid-way restores exactly where this life was.
 		if outcome and shownEvent then
 			renderEvent(shownEvent, false)
 		elseif outcome then

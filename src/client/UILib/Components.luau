@@ -194,7 +194,7 @@ local function settingRow(p, height)
 		LayoutOrder = p.LayoutOrder or 0,
 		Parent = p.Parent,
 	}, { Create.Corner(Theme.RadiusSmall), Create.Padding(10, 16) })
-	Create.Label({
+	local title = Create.Label({
 		Name = "Title",
 		Text = p.Label,
 		Size = UDim2.new(0.5, 0, 0, 28),
@@ -202,11 +202,19 @@ local function settingRow(p, height)
 		TextSize = Theme.TextSize.Body,
 		Parent = row,
 	})
-	return row
+	return row, title
+end
+
+-- Title beside a control: centred on the row's height, wrapping onto a second
+-- line rather than running under the control.
+local function besideControl(title: TextLabel, controlWidth: number)
+	title.AnchorPoint = Vector2.new(0, 0.5)
+	title.Position = UDim2.fromScale(0, 0.5)
+	title.Size = UDim2.new(1, -(controlWidth + 12), 1, 0)
 end
 
 local function smallButton(text: string, onClick: () -> ())
-	return Components.Button({ Text = text, Style = "Secondary", Size = UDim2.fromOffset(Theme.TouchTarget, Theme.TouchTarget - 8), TextSize = 22, OnClick = onClick })
+	return Components.Button({ Text = text, Style = "Secondary", Size = UDim2.fromOffset(Theme.TouchTarget, Theme.TouchTarget), TextSize = 22, OnClick = onClick })
 end
 
 -- ===== Slider =====
@@ -216,7 +224,7 @@ function Components.Slider(p)
 	local format = p.Format or function(v)
 		return tostring(math.floor(v * 100 + 0.5)) .. "%"
 	end
-	local row = settingRow(p, 96)
+	local row = settingRow(p, 104)
 
 	local valueLabel = Create.Label({
 		Name = "Value",
@@ -231,7 +239,7 @@ function Components.Slider(p)
 	local controls = Create("Frame", {
 		Name = "Controls",
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, Theme.TouchTarget - 8),
+		Size = UDim2.new(1, 0, 0, Theme.TouchTarget),
 		Position = UDim2.fromOffset(0, 34),
 		Parent = row,
 	})
@@ -246,22 +254,31 @@ function Components.Slider(p)
 	plus.Position = UDim2.fromScale(1, 0)
 	plus.Parent = controls
 
+	-- The touch area is the full control height; the bar drawn in it is thin.
 	local track = Create("TextButton", {
 		Name = "Track",
 		Text = "",
 		AutoButtonColor = false,
 		Selectable = false,
-		BackgroundColor3 = Theme.Color.Background,
-		Size = UDim2.new(1, -(Theme.TouchTarget * 2 + 28), 0, 12),
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -(Theme.TouchTarget * 2 + 28), 0, Theme.TouchTarget),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Parent = controls,
+	})
+	local bar = Create("Frame", {
+		Name = "Bar",
+		BackgroundColor3 = Theme.Color.Background,
+		Size = UDim2.new(1, 0, 0, 12),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		Parent = track,
 	}, { Create.Corner(Theme.RadiusPill) })
 	local fill = Create("Frame", {
 		Name = "Fill",
 		BackgroundColor3 = Theme.Color.White,
 		Size = UDim2.fromScale(0, 1),
-		Parent = track,
+		Parent = bar,
 	}, { Create.Corner(Theme.RadiusPill), Create.Gradient(Theme.Gradient.Primary) })
 	local knob = Create("Frame", {
 		Name = "Knob",
@@ -297,26 +314,41 @@ function Components.Slider(p)
 		return value
 	end
 
-	local dragging = false
 	local function fromX(x: number)
 		local alpha = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 		set(min + alpha * (max - min))
 	end
+	-- The mouse or finger is followed only while a drag lasts, so sliders
+	-- don't leave input handlers behind each time a screen is rebuilt.
+	local moveConnection, endConnection = nil, nil
+	local function stopDrag()
+		if moveConnection then
+			moveConnection:Disconnect()
+			moveConnection = nil
+		end
+		if endConnection then
+			endConnection:Disconnect()
+			endConnection = nil
+		end
+	end
 	track.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			fromX(input.Position.X)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
 		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			fromX(input.Position.X)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
+		stopDrag()
+		fromX(input.Position.X)
+		moveConnection = UserInputService.InputChanged:Connect(function(moved)
+			if not track.Parent then
+				stopDrag() -- the screen was rebuilt mid-drag
+			elseif moved.UserInputType == Enum.UserInputType.MouseMovement or moved.UserInputType == Enum.UserInputType.Touch then
+				fromX(moved.Position.X)
+			end
+		end)
+		endConnection = UserInputService.InputEnded:Connect(function(ended)
+			if ended.UserInputType == Enum.UserInputType.MouseButton1 or ended.UserInputType == Enum.UserInputType.Touch then
+				stopDrag()
+			end
+		end)
 	end)
 
 	render()
@@ -330,17 +362,27 @@ end
 -- ===== Toggle =====
 function Components.Toggle(p)
 	local value = p.Value == true
-	local row = settingRow(p, 60)
-	local pill = Create("TextButton", {
+	local row, title = settingRow(p, 68)
+	besideControl(title, 80)
+	-- The button is the touch area (finger-sized); the pill drawn in it is smaller.
+	local hit = Create("TextButton", {
 		Name = "Switch",
 		Text = "",
 		AutoButtonColor = false,
 		Selectable = true,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(88, Theme.TouchTarget),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 8, 0.5, 0),
+		Parent = row,
+	})
+	local pill = Create("Frame", {
+		Name = "Pill",
 		Size = UDim2.fromOffset(72, 38),
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
+		Position = UDim2.new(1, -8, 0.5, 0),
 		BackgroundColor3 = Theme.Color.Background,
-		Parent = row,
+		Parent = hit,
 	}, { Create.Corner(Theme.RadiusPill), Create.Stroke() })
 	local knob = Create("Frame", {
 		Name = "Knob",
@@ -368,19 +410,19 @@ function Components.Toggle(p)
 			p.OnChanged(value)
 		end
 	end
-	pill.Activated:Connect(function()
+	hit.Activated:Connect(function()
 		if Components.OnClickSound then
 			Components.OnClickSound()
 		end
 		set(not value)
 	end)
-	pill.SelectionGained:Connect(function()
+	hit.SelectionGained:Connect(function()
 		if stroke then
 			stroke.Color = Theme.Color.Gold
 			stroke.Thickness = 3
 		end
 	end)
-	pill.SelectionLost:Connect(function()
+	hit.SelectionLost:Connect(function()
 		if stroke then
 			stroke.Color = Theme.Color.Stroke
 			stroke.Thickness = 1.5
@@ -397,15 +439,23 @@ function Components.Selector(p)
 	local options = p.Options
 	local labels = p.Labels or options
 	local index = table.find(options, p.Value) or 1
-	local row = settingRow(p, 60)
+	-- In a narrow column (p.Width), the arrows go under the title instead of beside it.
+	local stacked = p.Width ~= nil and p.Width - 32 < 470
+	local row, title = settingRow(p, if stacked then 104 else 68)
 	local box = Create("Frame", {
 		Name = "Box",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(250, Theme.TouchTarget - 8),
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
+		Size = if stacked then UDim2.new(1, 0, 0, Theme.TouchTarget) else UDim2.fromOffset(250, Theme.TouchTarget),
+		AnchorPoint = if stacked then Vector2.zero else Vector2.new(1, 0.5),
+		Position = if stacked then UDim2.fromOffset(0, 34) else UDim2.fromScale(1, 0.5),
 		Parent = row,
 	})
+	if stacked then
+		title.Size = UDim2.new(1, 0, 0, 28)
+		title.TextTruncate = Enum.TextTruncate.AtEnd
+	else
+		besideControl(title, 250)
+	end
 	local valueLabel = Create.Label({
 		Name = "Value",
 		Size = UDim2.new(1, -(Theme.TouchTarget * 2), 1, 0),

@@ -3141,13 +3141,21 @@ local function progressOf(life): number
 	return math.clamp((life.Age - 5) / (Futures.FinalAge - 5), 0, 1)
 end
 
--- Per-year stat drift since the previous reveal (dampened), or 0.
+-- Per-year stat drift since the previous reveal (dampened), or 0. At a
+-- reveal itself the newest snapshot was just taken at today's age, so the
+-- trend is measured from the latest snapshot taken at an earlier age.
 local function drift(life, stat: string): number
-	local last = life.Reveals and life.Reveals[#life.Reveals]
-	if not last or not last.Stats or not last.Age or last.Age >= life.Age then
+	local reveals = life.Reveals
+	if not reveals then
 		return 0
 	end
-	return (life.Stats[stat] - (last.Stats[stat] or life.Stats[stat])) / (life.Age - last.Age)
+	for i = #reveals, 1, -1 do
+		local snapshot = reveals[i]
+		if snapshot.Stats and snapshot.Age and snapshot.Age < life.Age then
+			return (life.Stats[stat] - (snapshot.Stats[stat] or life.Stats[stat])) / (life.Age - snapshot.Age)
+		end
+	end
+	return 0
 end
 
 -- Health lost to ageing between now and 85 (mirrors Lib/Yearly).
@@ -3330,17 +3338,17 @@ end
 	Re-run the fitter after big balance or content changes.
 ]]
 Futures.Calibration = {
-	Millionaire = { 0.282, 0.802, -2.901 },
-	Career = { 0.343, 0.303, -3.433 },
-	Family = { -2.505, 0.712, 0.299 },
-	Fame = { 1.289, 1.647, -3.191 },
-	Genius = { 0.729, 3.992, -2.043 },
-	Healthy = { -0.204, 0.973, -0.941 },
-	Respected = { 2.522, 2.555, -3.029 },
-	Content = { -0.013, 0.940, -0.852 },
-	Adventurer = { 0.572, 1.507, -2.094 },
-	Struggling = { -1.345, 0.761, 1.918 },
-	Lonely = { -2.767, 0.447, -0.779 },
+	Millionaire = { 0.324, 0.829, -3.040 },
+	Career = { -0.232, 0.234, -2.651 },
+	Family = { -2.563, 0.694, 0.247 },
+	Fame = { 0.460, 1.139, -2.277 },
+	Genius = { -1.238, 2.369, 0.824 },
+	Healthy = { -0.537, 0.652, -0.560 },
+	Respected = { 0.431, 1.798, -1.424 },
+	Content = { -0.438, 0.663, -0.101 },
+	Adventurer = { 0.287, 1.131, -2.263 },
+	Struggling = { -1.366, 0.466, 1.027 },
+	Lonely = { -2.809, 0.308, -0.494 },
 }
 
 local function logit(prob: number): number
@@ -7147,7 +7155,7 @@ return {
 	-- ===== Rescues =====
 	{ Id = "TW_Inheritance", Kind = "Rescue", Icon = "📜", Title = "A Secret Inheritance", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" },
 		Effects = { Money = 150000, Stats = { Happiness = 8 }, Story = "A letter from a lawyer: a relative {name} had never met had left them $150,000." } },
-	{ Id = "TW_Partnership", Kind = "Rescue", Icon = "🤝", Title = "The Offer of a Lifetime", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" }, Requires = { HasCareer = false },
+	{ Id = "TW_Partnership", Kind = "Rescue", Icon = "🤝", Title = "The Offer of a Lifetime", Stages = { YOUNG, ADULT, MID }, Counters = { "Struggling" }, Requires = { HasCareer = false, NotFlags = { "Retired" } },
 		Effects = { Career = "BusinessOwner", Promote = 1, Money = 20000, Stats = { Happiness = 8, Career = 8 }, Story = "An old friend offered {name} a partnership in their thriving business. Life turned around overnight." } },
 	{ Id = "TW_NewCircle", Kind = "Rescue", Icon = "🎊", Title = "A New Circle", Stages = { TEEN, YOUNG, ADULT, MID }, Counters = { "Lonely", "Struggling" },
 		Effects = { Friends = 3, Meet = "BestFriend", Stats = { Happiness = 10, Relationships = 10 }, Story = "A chance invitation led {name} into a warm, welcoming group of new friends." } },
@@ -7896,6 +7904,12 @@ local function setCareer(life, careerId: string, summary)
 	if not Careers.Info[careerId] or life.Career.Id == careerId then
 		return
 	end
+	-- A new job ends retirement: retired lives draw a pension, not a salary,
+	-- so a job left alongside the Retired flag would never pay.
+	if life.Flags.Retired then
+		life.Flags.Retired = nil
+		table.insert(summary.LifeChanges, "💼 Came out of retirement")
+	end
 	life.Career = { Id = careerId, Level = 1, YearsInRole = 0 }
 	life.Flags["Was_" .. careerId] = true
 	life.PeakCareerLevel = math.max(life.PeakCareerLevel or 0, 1)
@@ -8399,6 +8413,41 @@ return DataErasure
         </Item>
         <Item class="ModuleScript" referent="59">
           <Properties>
+            <string name="Name">Lifetime</string>
+            <string name="Source"><![CDATA[--[[
+	Lifetime  (ServerScriptService.Server.Lib.Lifetime)
+	Records that outlive any one life, used by achievements, profiles and
+	the "Richest life" leaderboard: the highest net worth reached, careers,
+	homes and cars ever held, and the highest career level.
+
+	Record(d, life) runs inside a DataService.Update after anything changes
+	a life: decisions, world actions, people and money actions, group
+	decisions and city events. (Before Phase 11 only decisions recorded, so
+	a fortune or a mansion from a city event could be missed.)
+]]
+
+local Consequences = require(script.Parent.Consequences)
+
+local Lifetime = {}
+
+function Lifetime.Record(d, life)
+	local lifetime = d.Lifetime
+	lifetime.HighestNetWorth = math.max(lifetime.HighestNetWorth or 0, Consequences.NetWorth(life))
+	if life.Career and life.Career.Id ~= "None" then
+		lifetime.CareersHeld[life.Career.Id] = true
+	end
+	lifetime.TopCareerLevel = math.max(lifetime.TopCareerLevel or 0, life.PeakCareerLevel or 0, life.Career and life.Career.Level or 0)
+	for assetId in pairs(life.Assets or {}) do
+		lifetime.AssetsOwned[assetId] = true
+	end
+end
+
+return Lifetime
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="60">
+          <Properties>
             <string name="Name">MockDataStore</string>
             <string name="Source"><![CDATA[--[[
 	MockDataStore  (ServerScriptService.Server.Lib.MockDataStore)
@@ -8514,7 +8563,7 @@ return MockDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">MockOrderedDataStore</string>
             <string name="Source"><![CDATA[--[[
@@ -8575,7 +8624,7 @@ return MockOrderedDataStore
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">RandomEvents</string>
             <string name="Source"><![CDATA[--[[
@@ -8610,21 +8659,24 @@ local function hadEvent(life, id: string): boolean
 	return table.find(life.Events, id) ~= nil
 end
 
-function RandomEvents.Eligible(life, pool)
+-- `stage` defaults to the life's stage (LifeService passes the next one
+-- when the decision that finished a stage has already moved the clock on).
+function RandomEvents.Eligible(life, pool, stage: number?)
 	local list = {}
+	local onStage = stage or life.Stage
 	for _, event in ipairs(pool) do
-		if table.find(event.Stages, life.Stage) and not (event.Once ~= false and hadEvent(life, event.Id)) and Conditions.Check(life, event.Requires) then
+		if table.find(event.Stages, onStage) and not (event.Once ~= false and hadEvent(life, event.Id)) and Conditions.Check(life, event.Requires) then
 			table.insert(list, event)
 		end
 	end
 	return list
 end
 
-function RandomEvents.Roll(life, pool, rng)
+function RandomEvents.Roll(life, pool, rng, stage: number?)
 	if rng:NextNumber() >= Config.EventChance then
 		return nil
 	end
-	local eligible = RandomEvents.Eligible(life, pool)
+	local eligible = RandomEvents.Eligible(life, pool, stage)
 	if #eligible == 0 then
 		return nil
 	end
@@ -8647,7 +8699,7 @@ return RandomEvents
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">RequestGuard</string>
             <string name="Source"><![CDATA[--[[
@@ -8723,7 +8775,7 @@ return RequestGuard
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">Reveal</string>
             <string name="Source"><![CDATA[--[[
@@ -9117,7 +9169,7 @@ return Reveal
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">ScenarioPicker</string>
             <string name="Source"><![CDATA[--[[
@@ -9230,7 +9282,7 @@ return ScenarioPicker
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">SessionLock</string>
             <string name="Source"><![CDATA[--[[
@@ -9342,7 +9394,7 @@ return SessionLock
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">TradeLedger</string>
             <string name="Source"><![CDATA[--[[
@@ -9415,7 +9467,7 @@ return TradeLedger
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="67">
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">TravelCheck</string>
             <string name="Source"><![CDATA[--[[
@@ -9466,7 +9518,7 @@ return TravelCheck
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">Validate</string>
             <string name="Source"><![CDATA[--[[
@@ -9558,7 +9610,7 @@ return Validate
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="70">
           <Properties>
             <string name="Name">Yearly</string>
             <string name="Source"><![CDATA[--[[
@@ -9745,7 +9797,7 @@ return Yearly
           </Properties>
         </Item>
       </Item>
-      <Item class="Script" referent="70">
+      <Item class="Script" referent="71">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -9806,11 +9858,11 @@ print(("[Server] CHOOSE YOUR LIFE started with %d services"):format(#services))
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="71">
+      <Item class="Folder" referent="72">
         <Properties>
           <string name="Name">Services</string>
         </Properties>
-        <Item class="ModuleScript" referent="72">
+        <Item class="ModuleScript" referent="73">
           <Properties>
             <string name="Name">ChallengeService</string>
             <string name="Source"><![CDATA[--[[
@@ -9945,7 +9997,7 @@ return ChallengeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="73">
+        <Item class="ModuleScript" referent="74">
           <Properties>
             <string name="Name">CityEventService</string>
             <string name="Source"><![CDATA[--[[
@@ -9974,6 +10026,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
 local CoinRewards = require(Server.Lib.CoinRewards)
+local Lifetime = require(Server.Lib.Lifetime)
 
 local DataService = require(script.Parent.DataService)
 
@@ -10032,13 +10085,13 @@ function CityEventService.Trigger(eventId: string?)
 			table.insert(pool, def)
 		end
 	end
-	if eventId and #pool == 0 then
-		pool = { Scenarios.CityById[eventId] }
+	if eventId and #pool == 0 and Scenarios.CityById[eventId] then
+		pool = { Scenarios.CityById[eventId] } -- asked for by name: a repeat is fine
+	end
+	if #pool == 0 then
+		return false, "NoEvent" -- an unknown id (NextInteger(1, 0) would throw)
 	end
 	local def = pool[rng:NextInteger(1, #pool)]
-	if not def then
-		return false, "NoEvent"
-	end
 	counter += 1
 	lastId = def.Id
 	local event = {
@@ -10105,6 +10158,8 @@ function CityEventService.Respond(player: Player, eventId: any, join: any)
 		end
 		local lifeRng = Random.new((life.Seed + #life.Decisions * 17 + event.Id * 13) % 2147483646 + 1)
 		local summary = Consequences.Apply(life, event.Def.Effects, lifeRng, true, event.OutcomeIndex)
+		Consequences.SyncWealth(life)
+		Lifetime.Record(d, life)
 		summary.Applied.Wealth = nil
 		d.Lifetime.CityEvents += 1
 		result = {
@@ -10154,7 +10209,7 @@ return CityEventService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="74">
+        <Item class="ModuleScript" referent="75">
           <Properties>
             <string name="Name">CollectibleService</string>
             <string name="Source"><![CDATA[--[[
@@ -10254,7 +10309,7 @@ return CollectibleService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="75">
+        <Item class="ModuleScript" referent="76">
           <Properties>
             <string name="Name">CosmeticsService</string>
             <string name="Source"><![CDATA[--[[
@@ -10392,7 +10447,7 @@ return CosmeticsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="76">
+        <Item class="ModuleScript" referent="77">
           <Properties>
             <string name="Name">DailyService</string>
             <string name="Source"><![CDATA[--[[
@@ -10463,7 +10518,7 @@ return DailyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="77">
+        <Item class="ModuleScript" referent="78">
           <Properties>
             <string name="Name">DataService</string>
             <string name="Source"><![CDATA[--[[
@@ -11109,7 +11164,7 @@ return DataService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="78">
+        <Item class="ModuleScript" referent="79">
           <Properties>
             <string name="Name">LeaderboardService</string>
             <string name="Source"><![CDATA[--[[
@@ -11485,7 +11540,7 @@ return LeaderboardService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="79">
+        <Item class="ModuleScript" referent="80">
           <Properties>
             <string name="Name">LifeService</string>
             <string name="Source"><![CDATA[--[[
@@ -11536,6 +11591,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local ScenarioPicker = require(Server.Lib.ScenarioPicker)
 local RandomEvents = require(Server.Lib.RandomEvents)
+local Lifetime = require(Server.Lib.Lifetime)
 local Yearly = require(Server.Lib.Yearly)
 local Actions = require(Server.Lib.Actions)
 local Reveal = require(Server.Lib.Reveal)
@@ -11837,9 +11893,13 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 		local yearly = Yearly.Advance(l, prevAge, years, rngFor(l, 5), summary)
 		l.Age = newAge
 
-		-- 3. Maybe something unexpected happens.
+		-- 3. Maybe something unexpected happens. The decision that finishes a
+		-- stage has moved the clock into the next one, so its event comes from
+		-- there: one from the finished stage would happen at the wrong age, and
+		-- any follow-up it opens would have no decisions left to appear in.
 		local eventPayload = nil
-		local event = RandomEvents.Roll(l, Scenarios.Events, rngFor(l, 3))
+		local eventStage = if stageCompleted and l.Stage < LifeStages.Count then l.Stage + 1 else l.Stage
+		local event = RandomEvents.Roll(l, Scenarios.Events, rngFor(l, 3), eventStage)
 		if event then
 			local eventSummary = Consequences.Apply(l, event.Effects, rngFor(l, 4))
 			table.insert(l.Events, event.Id)
@@ -11894,8 +11954,7 @@ function LifeService.MakeChoice(player: Player, scenarioArg: any, choiceArg: any
 		Consequences.SyncWealth(l)
 		local wealthChange = l.Stats.Wealth - wealthStart
 		summary.Applied.Wealth = if math.abs(wealthChange) >= 0.05 then wealthChange else nil
-		d.Lifetime.HighestNetWorth = math.max(d.Lifetime.HighestNetWorth, Consequences.NetWorth(l))
-		LifeService.RecordMilestones(d, l)
+		Lifetime.Record(d, l)
 
 		outcome = {
 			ScenarioId = scenarioId,
@@ -11960,21 +12019,16 @@ local function runAction(player: Player, fn, ...)
 		-- an argument list would be cut down to its first value.)
 		args[args.n + 1] = rngFor(l, salt)
 		ok, result = fn(l, table.unpack(args, 1, args.n + 1))
+		if ok then
+			Lifetime.Record(d, l)
+		end
 	end)
 	return ok, if type(result) == "table" then TableUtil.DeepCopy(result) else result
 end
 
--- Lifetime records for achievements and profiles: careers, homes and cars
--- ever held (any life), and the highest career level reached.
+-- Lifetime records for achievements and profiles (see Lib/Lifetime).
 function LifeService.RecordMilestones(d, l)
-	local lifetime = d.Lifetime
-	if l.Career and l.Career.Id ~= "None" then
-		lifetime.CareersHeld[l.Career.Id] = true
-	end
-	lifetime.TopCareerLevel = math.max(lifetime.TopCareerLevel or 0, l.PeakCareerLevel or 0, l.Career and l.Career.Level or 0)
-	for assetId in pairs(l.Assets or {}) do
-		lifetime.AssetsOwned[assetId] = true
-	end
+	Lifetime.Record(d, l)
 end
 
 -- Lifeville world actions. WorldService validates where the player is first
@@ -12064,7 +12118,7 @@ return LifeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="80">
+        <Item class="ModuleScript" referent="81">
           <Properties>
             <string name="Name">NPCService</string>
             <string name="Source"><![CDATA[--[[
@@ -12397,6 +12451,32 @@ local function waitForMove(humanoid: Humanoid, timeout: number): boolean
 	return reached
 end
 
+--[[
+	Walks `humanoid` to `target`. Roblox ends a MoveTo after 8 seconds even
+	if the walker is still on its way, so longer walks re-issue it every
+	NPCService.MoveRefresh seconds. A walker that stops making progress
+	(blocked by a player or a wall) counts as stuck. Returns true on arrival.
+]]
+NPCService.MoveRefresh = 6
+function NPCService.WalkTo(humanoid: Humanoid, target: Vector3, timeout: number?): boolean
+	local root = humanoid.Parent and humanoid.Parent:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local deadline = os.clock() + (timeout or 60)
+	while os.clock() < deadline and humanoid.Parent do
+		local from = root and root.Position
+		humanoid:MoveTo(target)
+		if waitForMove(humanoid, NPCService.MoveRefresh) then
+			return true
+		end
+		if root and from then
+			local moved = Vector3.new(root.Position.X - from.X, 0, root.Position.Z - from.Z).Magnitude
+			if moved < 1 then
+				return false -- not getting anywhere
+			end
+		end
+	end
+	return false
+end
+
 local function walk(rig: Model, loop)
 	local humanoid = rig:FindFirstChildOfClass("Humanoid")
 	if not humanoid then
@@ -12424,8 +12504,7 @@ local function walk(rig: Model, loop)
 	local index = 2
 	while rig.Parent do
 		local target = points[index]
-		humanoid:MoveTo(target)
-		if not waitForMove(humanoid, 30) then
+		if not NPCService.WalkTo(humanoid, target, 60) then
 			-- Stuck (or blocked by a player): hop to the corner and carry on.
 			rig:PivotTo(CFrame.new(target + Vector3.new(0, 3, 0)))
 		end
@@ -12479,7 +12558,7 @@ return NPCService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="81">
+        <Item class="ModuleScript" referent="82">
           <Properties>
             <string name="Name">PartyService</string>
             <string name="Source"><![CDATA[--[[
@@ -12541,6 +12620,7 @@ local Conditions = require(Server.Lib.Conditions)
 local Consequences = require(Server.Lib.Consequences)
 local Scenarios = require(Server.Content.Scenarios)
 local CoinRewards = require(Server.Lib.CoinRewards)
+local Lifetime = require(Server.Lib.Lifetime)
 local Config = require(Shared.Config)
 
 local DataService = require(script.Parent.DataService)
@@ -13133,6 +13213,7 @@ function resolveEvent(party)
 			table.insert(life.Shared, { Title = scenario.Title, Icon = scenario.Icon, With = others, Age = life.Age })
 			TableUtil.TrimArray(life.Shared, PartyService.MaxSharedMoments)
 			Consequences.SyncWealth(life)
+			Lifetime.Record(d, life)
 			summary.Applied.Wealth = nil
 			local coins = CoinRewards.Grant(d, Config.GroupEventCoins)
 			d.Lifetime.GroupDecisions += 1
@@ -13301,7 +13382,7 @@ return PartyService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="82">
+        <Item class="ModuleScript" referent="83">
           <Properties>
             <string name="Name">PlotService</string>
             <string name="Source"><![CDATA[--[[
@@ -13499,7 +13580,7 @@ return PlotService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="83">
+        <Item class="ModuleScript" referent="84">
           <Properties>
             <string name="Name">ProfileService</string>
             <string name="Source"><![CDATA[--[[
@@ -13632,7 +13713,7 @@ return ProfileService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="84">
+        <Item class="ModuleScript" referent="85">
           <Properties>
             <string name="Name">ProgressService</string>
             <string name="Source"><![CDATA[--[[
@@ -13838,7 +13919,7 @@ return ProgressService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="85">
+        <Item class="ModuleScript" referent="86">
           <Properties>
             <string name="Name">RevealService</string>
             <string name="Source"><![CDATA[--[[
@@ -13977,7 +14058,7 @@ return RevealService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="86">
+        <Item class="ModuleScript" referent="87">
           <Properties>
             <string name="Name">SettingsService</string>
             <string name="Source"><![CDATA[--[[
@@ -14067,7 +14148,7 @@ return SettingsService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="87">
+        <Item class="ModuleScript" referent="88">
           <Properties>
             <string name="Name">ShopService</string>
             <string name="Source"><![CDATA[--[[
@@ -14201,7 +14282,7 @@ return ShopService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="88">
+        <Item class="ModuleScript" referent="89">
           <Properties>
             <string name="Name">StatService</string>
             <string name="Source"><![CDATA[--[[
@@ -14269,7 +14350,7 @@ return StatService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="89">
+        <Item class="ModuleScript" referent="90">
           <Properties>
             <string name="Name">StoreService</string>
             <string name="Source"><![CDATA[--[[
@@ -14530,7 +14611,7 @@ return StoreService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="90">
+        <Item class="ModuleScript" referent="91">
           <Properties>
             <string name="Name">TradeService</string>
             <string name="Source"><![CDATA[--[[
@@ -15184,7 +15265,7 @@ return TradeService
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="91">
+        <Item class="ModuleScript" referent="92">
           <Properties>
             <string name="Name">WorldService</string>
             <string name="Source"><![CDATA[--[[
@@ -15497,11 +15578,11 @@ return WorldService
           </Properties>
         </Item>
       </Item>
-      <Item class="Folder" referent="92">
+      <Item class="Folder" referent="93">
         <Properties>
           <string name="Name">World</string>
         </Properties>
-        <Item class="ModuleScript" referent="93">
+        <Item class="ModuleScript" referent="94">
           <Properties>
             <string name="Name">Builder</string>
             <string name="Source"><![CDATA[--[[
@@ -16106,11 +16187,11 @@ return B
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="94">
+        <Item class="Folder" referent="95">
           <Properties>
             <string name="Name">Districts</string>
           </Properties>
-          <Item class="ModuleScript" referent="95">
+          <Item class="ModuleScript" referent="96">
             <Properties>
               <string name="Name">CareerRow</string>
               <string name="Source"><![CDATA[--[[
@@ -16241,7 +16322,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="96">
+          <Item class="ModuleScript" referent="97">
             <Properties>
               <string name="Name">Downtown</string>
               <string name="Source"><![CDATA[--[[
@@ -16380,7 +16461,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="97">
+          <Item class="ModuleScript" referent="98">
             <Properties>
               <string name="Name">Harbour</string>
               <string name="Source"><![CDATA[--[[
@@ -16501,7 +16582,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="98">
+          <Item class="ModuleScript" referent="99">
             <Properties>
               <string name="Name">Hospital</string>
               <string name="Source"><![CDATA[--[[
@@ -16569,7 +16650,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="99">
+          <Item class="ModuleScript" referent="100">
             <Properties>
               <string name="Name">Park</string>
               <string name="Source"><![CDATA[--[[
@@ -16689,7 +16770,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="100">
+          <Item class="ModuleScript" referent="101">
             <Properties>
               <string name="Name">Plaza</string>
               <string name="Source"><![CDATA[--[[
@@ -16776,7 +16857,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="101">
+          <Item class="ModuleScript" referent="102">
             <Properties>
               <string name="Name">Residential</string>
               <string name="Source"><![CDATA[--[[
@@ -16853,7 +16934,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="102">
+          <Item class="ModuleScript" referent="103">
             <Properties>
               <string name="Name">School</string>
               <string name="Source"><![CDATA[--[[
@@ -16949,7 +17030,7 @@ end
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="103">
+          <Item class="ModuleScript" referent="104">
             <Properties>
               <string name="Name">University</string>
               <string name="Source"><![CDATA[--[[
@@ -17025,7 +17106,7 @@ end
             </Properties>
           </Item>
         </Item>
-        <Item class="ModuleScript" referent="104">
+        <Item class="ModuleScript" referent="105">
           <Properties>
             <string name="Name">Homes</string>
             <string name="Source"><![CDATA[--[[
@@ -17233,7 +17314,7 @@ return Homes
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="105">
+        <Item class="ModuleScript" referent="106">
           <Properties>
             <string name="Name">Town</string>
             <string name="Source"><![CDATA[--[[
@@ -17447,23 +17528,23 @@ return Town
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="106">
+  <Item class="StarterPlayer" referent="107">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="107">
+    <Item class="StarterPlayerScripts" referent="108">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="108">
+      <Item class="Folder" referent="109">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="Folder" referent="109">
+        <Item class="Folder" referent="110">
           <Properties>
             <string name="Name">Controllers</string>
           </Properties>
-          <Item class="ModuleScript" referent="110">
+          <Item class="ModuleScript" referent="111">
             <Properties>
               <string name="Name">AchievementsController</string>
               <string name="Source"><![CDATA[--[[
@@ -17569,7 +17650,7 @@ local function renderAchievements(column, data, width: number)
 		table.insert(entries, c)
 	end
 	for i, c in ipairs(entries) do
-		Components.Button({ Name = "Filter_" .. (c.Id or "All"), Text = c.Name, Icon = c.Icon, Style = if category == c.Id then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 140, 40), TextSize = 15, LayoutOrder = i, Parent = filters, OnClick = function()
+		Components.Button({ Name = "Filter_" .. (c.Id or "All"), Text = c.Name, Icon = c.Icon, Style = if category == c.Id then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 140, Theme.TouchTarget), TextSize = 15, LayoutOrder = i, Parent = filters, OnClick = function()
 			category = c.Id
 			AchievementsController.Render()
 		end })
@@ -17732,7 +17813,7 @@ return AchievementsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="111">
+          <Item class="ModuleScript" referent="112">
             <Properties>
               <string name="Name">AmbienceController</string>
               <string name="Source"><![CDATA[--[[
@@ -17866,7 +17947,7 @@ return AmbienceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="112">
+          <Item class="ModuleScript" referent="113">
             <Properties>
               <string name="Name">AudioController</string>
               <string name="Source"><![CDATA[--[[
@@ -17976,7 +18057,7 @@ return AudioController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="113">
+          <Item class="ModuleScript" referent="114">
             <Properties>
               <string name="Name">CollectiblesController</string>
               <string name="Source"><![CDATA[--[[
@@ -18063,7 +18144,7 @@ return CollectiblesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="114">
+          <Item class="ModuleScript" referent="115">
             <Properties>
               <string name="Name">ControlsController</string>
               <string name="Source"><![CDATA[--[[
@@ -18113,7 +18194,7 @@ return ControlsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="115">
+          <Item class="ModuleScript" referent="116">
             <Properties>
               <string name="Name">DailyController</string>
               <string name="Source"><![CDATA[--[[
@@ -18238,7 +18319,7 @@ return DailyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="116">
+          <Item class="ModuleScript" referent="117">
             <Properties>
               <string name="Name">DataController</string>
               <string name="Source"><![CDATA[--[[
@@ -18328,7 +18409,7 @@ return DataController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="117">
+          <Item class="ModuleScript" referent="118">
             <Properties>
               <string name="Name">DayNightController</string>
               <string name="Source"><![CDATA[--[[
@@ -18445,7 +18526,7 @@ return DayNightController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="118">
+          <Item class="ModuleScript" referent="119">
             <Properties>
               <string name="Name">DecisionController</string>
               <string name="Source"><![CDATA[--[[
@@ -18501,10 +18582,16 @@ local selected = nil
 local outcome = nil
 local pendingEvent = nil -- event waiting to be shown after the outcome
 local shownEvent = nil -- event card currently on screen
+local currentSlot: string? = nil -- the save slot of the life being played
+-- Outcomes the player left unread, kept per save slot: leaving mid-outcome
+-- and opening another life must never show this life's result there.
+local parked: { [string]: { Outcome: any, Pending: any, Shown: any } } = {}
 local busy = false
 local cards: { [string]: TextButton } = {}
 local confirmBar: Frame? = nil
+local confirmBeside = false -- the confirm panel sits beside the cards (phones held sideways)
 local continueButton: GuiButton? = nil
+local firstOpenCard: GuiButton? = nil -- where the gamepad selection starts on a scenario
 local requestToken = 0
 
 -- Invokes the server, waiting and retrying briefly if we were rate-limited
@@ -18531,7 +18618,9 @@ local function newView(): Frame
 	end
 	cards = {}
 	confirmBar = nil
+	confirmBeside = false
 	continueButton = nil
+	firstOpenCard = nil
 	local v = Create("Frame", { Name = "View", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content })
 	view = v
 	return v
@@ -18697,13 +18786,33 @@ end
 
 local confirmChoice
 
+local PICK_HINT = "👆 Tap a choice to pick it."
+
+-- Beside the cards, the panel stays up: a hint until a choice is picked.
+local function setConfirmReady(ready: boolean)
+	if not confirmBar then
+		return
+	end
+	for _, name in ipairs({ "Confirm", "Cancel" }) do
+		local button = confirmBar:FindFirstChild(name, true)
+		if button then
+			Components.SetDisabled(button :: GuiButton, not ready)
+		end
+	end
+end
+
 local function clearSelection()
 	selected = nil
 	for _, card in pairs(cards) do
 		setCardHighlight(card, "Normal")
 	end
 	if confirmBar then
-		confirmBar.Visible = false
+		if confirmBeside then
+			(confirmBar:FindFirstChild("Choice") :: TextLabel).Text = PICK_HINT
+			setConfirmReady(false)
+		else
+			confirmBar.Visible = false
+		end
 	end
 end
 
@@ -18732,6 +18841,7 @@ local function selectChoice(choice)
 	if confirmBar then
 		local label = confirmBar:FindFirstChild("Choice") :: TextLabel
 		label.Text = "You chose: <b>" .. choice.Text .. "</b>"
+		setConfirmReady(true)
 		confirmBar.Visible = true
 		Anim.Pop(confirmBar, 0.9, 0.25)
 		UIController.Focus(confirmBar:FindFirstChild("Confirm", true) :: GuiObject)
@@ -18816,13 +18926,17 @@ function renderScenario(animateIn: boolean?)
 	local v = newView()
 	local vs = UIController.GetVirtualSize()
 	local narrow = UIController.IsNarrow()
-	local width = math.min(1180, vs.X - 32)
+	-- Phones held sideways have room beside the cards but not under them, so
+	-- the confirm panel goes on the right instead of covering the list.
+	local beside = vs.Y < 500 and vs.X >= 640
+	local sideWidth = 250
+	local width = math.min(1180, vs.X - 32 - (if beside then sideWidth + 12 else 0))
 
 	local scroll = Create("ScrollingFrame", {
 		Name = "Scroll",
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
+		Size = if beside then UDim2.new(1, -(sideWidth + 12), 1, 0) else UDim2.fromScale(1, 1),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 6,
@@ -18831,7 +18945,7 @@ function renderScenario(animateIn: boolean?)
 		Parent = v,
 	})
 	Create.List(Enum.FillDirection.Vertical, 18, Enum.HorizontalAlignment.Center).Parent = scroll
-	Create.Padding(6, 16, if narrow then 150 else 110, 16).Parent = scroll
+	Create.Padding(6, 16, if beside then 24 elseif narrow then 150 else 110, 16).Parent = scroll
 
 	-- Header: icon, title, age/stage line, description.
 	local header = Create("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = scroll })
@@ -18871,6 +18985,7 @@ function renderScenario(animateIn: boolean?)
 	-- Choice cards: a responsive grid on wide screens, a list on narrow ones.
 	local choicesFrame = Create("Frame", { Name = "Choices", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = scroll })
 	local count = #scenario.Choices
+	local grid, cellWidth, minHeight = nil, 0, 0
 	if narrow then
 		Create.List(Enum.FillDirection.Vertical, 12, Enum.HorizontalAlignment.Center).Parent = choicesFrame
 	else
@@ -18879,9 +18994,10 @@ function renderScenario(animateIn: boolean?)
 		if count == 4 and columns == 3 then
 			columns = 2
 		end
-		local cellWidth = math.floor((width - gap * (columns - 1)) / columns)
-		Create("UIGridLayout", {
-			CellSize = UDim2.fromOffset(cellWidth, if columns >= 4 then 250 else 210),
+		cellWidth = math.floor((width - gap * (columns - 1)) / columns)
+		minHeight = if columns >= 4 then 250 else 210
+		grid = Create("UIGridLayout", {
+			CellSize = UDim2.fromOffset(cellWidth, minHeight),
 			CellPadding = UDim2.fromOffset(gap, gap),
 			HorizontalAlignment = Enum.HorizontalAlignment.Center,
 			SortOrder = Enum.SortOrder.LayoutOrder,
@@ -18889,43 +19005,74 @@ function renderScenario(animateIn: boolean?)
 		})
 	end
 	local firstOpen
+	local built = {}
 	for i, choice in ipairs(scenario.Choices) do
 		local card = buildCard(choicesFrame, choice, not narrow)
+		table.insert(built, card)
 		if not choice.Locked and not firstOpen then
 			firstOpen = card
+			firstOpenCard = card
 		end
 		if animateIn ~= false then
 			Anim.Pop(card, 0.85, 0.3 + i * 0.06)
 		end
 	end
+	if grid then
+		-- Grid cells grow to fit the card with the most text (a long choice in
+		-- a narrow column would otherwise spill out of its card). Measured in
+		-- the card's own units, so the UI scale and the pop-in don't matter.
+		local function fit()
+			local tallest = 0
+			for _, card in ipairs(built) do
+				local body = card:FindFirstChild("Body")
+				local list = body and body:FindFirstChildOfClass("UIListLayout")
+				local measured, size = list and list.AbsoluteContentSize, card.AbsoluteSize
+				if measured and size and size.X > 0 then
+					tallest = math.max(tallest, measured.Y * cellWidth / size.X)
+				end
+			end
+			local height = math.max(minHeight, math.ceil(tallest) + 32) -- + the body's padding
+			if grid.Parent and grid.CellSize.Y.Offset ~= height then
+				grid.CellSize = UDim2.fromOffset(cellWidth, height)
+			end
+		end
+		for _, card in ipairs(built) do
+			local list = card.Body:FindFirstChildOfClass("UIListLayout")
+			list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit)
+			card:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+		end
+		fit()
+	end
 
-	-- Confirm bar pinned to the bottom of the content area.
+	-- Confirm bar pinned to the bottom of the content area (or beside the cards).
+	local stacked = narrow or beside
 	local barWidth = math.min(700, vs.X - 32)
 	local bar = Components.Panel({
 		Name = "ConfirmBar",
-		Size = UDim2.fromOffset(barWidth, if narrow then 126 else 80),
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -12),
+		Size = if beside then UDim2.new(0, sideWidth, 1, -12) else UDim2.fromOffset(barWidth, if narrow then 126 else 80),
+		AnchorPoint = if beside then Vector2.new(1, 0) else Vector2.new(0.5, 1),
+		Position = if beside then UDim2.new(1, -12, 0, 6) else UDim2.new(0.5, 0, 1, -12),
 		Color = Theme.Color.SurfaceHigh,
 		Padding = 12,
 		Parent = v,
 	})
 	bar.ZIndex = 10
-	bar.Visible = false
+	bar.Visible = beside
 	Create.Label({
 		Name = "Choice",
 		RichText = true,
-		Text = "",
+		Text = if beside then PICK_HINT else "",
 		TextSize = Theme.TextSize.Body,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextWrapped = narrow,
-		Size = if narrow then UDim2.new(1, 0, 0, 44) else UDim2.new(1, -300, 1, 0),
+		TextWrapped = stacked,
+		TextYAlignment = if beside then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center,
+		Size = if beside then UDim2.new(1, 0, 1, -64) elseif narrow then UDim2.new(1, 0, 0, 44) else UDim2.new(1, -300, 1, 0),
 		Parent = bar,
 	})
 	local buttons = Create("Frame", {
 		Name = "Buttons",
 		BackgroundTransparency = 1,
-		Size = if narrow then UDim2.new(1, 0, 0, 54) else UDim2.new(0, 290, 1, 0),
+		Size = if stacked then UDim2.new(1, 0, 0, 54) else UDim2.new(0, 290, 1, 0),
 		AnchorPoint = Vector2.new(1, 1),
 		Position = UDim2.fromScale(1, 1),
 		Parent = bar,
@@ -18935,10 +19082,14 @@ function renderScenario(animateIn: boolean?)
 		clearSelection()
 		UIController.Focus(firstOpen)
 	end })
-	Components.Button({ Name = "Confirm", Text = "Confirm", Icon = "✓", Style = "Primary", Size = if narrow then UDim2.new(1, -66, 0, 54) else UDim2.fromOffset(220, 54), LayoutOrder = 2, Parent = buttons, OnClick = function()
+	Components.Button({ Name = "Confirm", Text = "Confirm", Icon = "✓", Style = "Primary", Size = if stacked then UDim2.new(1, -66, 0, 54) else UDim2.fromOffset(220, 54), LayoutOrder = 2, Parent = buttons, OnClick = function()
 		confirmChoice()
 	end })
 	confirmBar = bar
+	confirmBeside = beside
+	if beside then
+		setConfirmReady(false)
+	end
 
 	if selected then
 		local keep = selected
@@ -19272,8 +19423,8 @@ function confirmChoice()
 	end
 
 	local ok, result = invoke("MakeChoice", scenario.Id, choice.Id)
-	busy = false
 	if not ok then
+		busy = false
 		if result == "WrongScenario" or result == "NoLife" or result == "ChoiceLocked" then
 			-- Our view was out of date (e.g. money was spent in the Money panel).
 			DecisionController.Next()
@@ -19284,13 +19435,17 @@ function confirmChoice()
 		end
 		return
 	end
-	AudioController.Play(if (result.Applied.Happiness or 0) >= 0 then "Positive" else "Negative")
-	task.wait(if Anim.Reduced then 0 else 0.3)
+	-- The choice is made. Until the outcome shows, a second Enter or number
+	-- key must not confirm it again (that sent a stale MakeChoice and skipped
+	-- straight past the outcome).
 	outcome = result
 	pendingEvent = result.Event
 	scenario = nil
 	selected = nil
-	if UIController.Current() == "Game" then
+	AudioController.Play(if (result.Applied.Happiness or 0) >= 0 then "Positive" else "Negative")
+	task.wait(if Anim.Reduced then 0 else 0.3)
+	busy = false
+	if UIController.Current() == "Game" and outcome == result then
 		renderOutcome(true)
 	end
 end
@@ -19341,6 +19496,36 @@ function DecisionController.Refresh()
 	end
 end
 
+--[[
+	The menu calls this when the player is about to play the life in `slotId`
+	(continuing it, or a new life there). An unread outcome of the life being
+	left is put aside for its slot, and the chosen life's own one comes back.
+]]
+function DecisionController.LifeChanging(slotId: string, isNewLife: boolean)
+	local leaving = currentSlot or (DataController.Get() and DataController.Get().ActiveSlot)
+	if leaving and outcome then
+		parked[leaving] = { Outcome = outcome, Pending = pendingEvent, Shown = shownEvent }
+	end
+	outcome, pendingEvent, shownEvent = nil, nil, nil
+	if isNewLife then
+		parked[slotId] = nil -- a new life replaces whatever was there
+	end
+	local saved = parked[slotId]
+	if saved then
+		parked[slotId] = nil
+		outcome, pendingEvent, shownEvent = saved.Outcome, saved.Pending, saved.Shown
+	end
+	currentSlot = slotId
+end
+
+-- A deleted life's unread outcome goes with it.
+function DecisionController.LifeDeleted(slotId: string)
+	parked[slotId] = nil
+	if currentSlot == slotId then
+		outcome, pendingEvent, shownEvent = nil, nil, nil
+	end
+end
+
 function DecisionController.GetMode(): string
 	return mode
 end
@@ -19353,13 +19538,25 @@ local KEY_INDEX = {
 	[Enum.KeyCode.Five] = 5,
 }
 
+-- What the gamepad should select on the Game screen right now.
+local function preferredFocus(): GuiObject?
+	if mode == "Scenario" then
+		local confirm = selected and confirmBar and confirmBar.Visible and confirmBar:FindFirstChild("Confirm", true)
+		return (confirm or firstOpenCard) :: GuiObject?
+	elseif mode == "Outcome" or mode == "Event" then
+		return continueButton
+	end
+	return nil
+end
+
 function DecisionController.Init()
 	content = HUDController.Content :: Frame
+	UIController.SetScreenOptions("Game", { DefaultFocus = preferredFocus })
 end
 
 function DecisionController.Start()
 	HUDController.Opened:Connect(function()
-		-- Returning mid-way restores exactly where the player was.
+		-- Returning mid-way restores exactly where this life was.
 		if outcome and shownEvent then
 			renderEvent(shownEvent, false)
 		elseif outcome then
@@ -19418,7 +19615,7 @@ return DecisionController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="119">
+          <Item class="ModuleScript" referent="120">
             <Properties>
               <string name="Name">DialogueController</string>
               <string name="Source"><![CDATA[--[[
@@ -19559,7 +19756,7 @@ return DialogueController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="120">
+          <Item class="ModuleScript" referent="121">
             <Properties>
               <string name="Name">DoorsController</string>
               <string name="Source"><![CDATA[--[[
@@ -19643,7 +19840,7 @@ return DoorsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="121">
+          <Item class="ModuleScript" referent="122">
             <Properties>
               <string name="Name">ExploreController</string>
               <string name="Source"><![CDATA[--[[
@@ -20023,7 +20220,8 @@ local function render()
 	Components.Button({ Name = "Menu", Text = "≡", Style = "Secondary", Size = UDim2.fromOffset(50, 50), TextSize = 28, Parent = top, OnClick = function()
 		UIController.Show("Menu")
 	end })
-	local rightWidth = if narrow then 50 else 236 + 8 + 130
+	-- Narrow screens: Map and Next are square icon buttons on the first row.
+	local rightWidth = if narrow then 50 + 8 + 50 else 236 + 8 + 130
 	local identity = Create("Frame", { Name = "Identity", BackgroundTransparency = 1, Position = UDim2.fromOffset(62, 0), Size = UDim2.new(1, -(62 + rightWidth + (if narrow then 8 else 300)), 0, 50), Parent = top })
 	if narrow then
 		identity.Size = UDim2.new(1, -(62 + rightWidth + 8), 0, 50)
@@ -20046,7 +20244,7 @@ local function render()
 	refs.Money.Name = "Money"
 	refs.Actions = Components.Chip({ Text = "", Height = 40, LayoutOrder = 2, Parent = chips })
 	refs.Actions.Name = "ActionsLeft"
-	Components.Button({ Name = "Map", Text = if narrow then "🗺️ Map" else "Map", Icon = if narrow then nil else "🗺️", Style = "Secondary", Size = UDim2.fromOffset(if narrow then 110 else 130, if narrow then 40 else 50), TextSize = 18, LayoutOrder = 3, Parent = if narrow then chips else right, OnClick = function()
+	Components.Button({ Name = "Map", Text = if narrow then "🗺️" else "Map", Icon = if narrow then nil else "🗺️", Style = "Secondary", Size = UDim2.fromOffset(if narrow then 50 else 130, 50), TextSize = if narrow then 24 else 18, LayoutOrder = 3, Parent = right, OnClick = function()
 		controller("MapController").Open()
 	end })
 	refs.Next = Components.Button({ Name = "NextDecision", Text = "", Style = "Primary", Size = UDim2.fromOffset(if narrow then 50 else 236, 50), TextSize = if narrow then 24 else 19, LayoutOrder = 4, Parent = right, OnClick = function()
@@ -20141,7 +20339,8 @@ local function onClose()
 end
 
 function ExploreController.Init()
-	frame = UIController.NewScreen("Explore", { Backdrop = false, OnOpen = onOpen, OnClose = onClose })
+	-- Back: gamepad B leaves Lifeville for wherever you came from.
+	frame = UIController.NewScreen("Explore", { Back = true, Backdrop = false, OnOpen = onOpen, OnClose = onClose })
 	HUDController.AddAction({ Id = "Explore", Icon = "🌆", Order = 1, Style = "Primary", OnClick = ExploreController.Enter })
 	ProximityPromptService.Enabled = false
 end
@@ -20176,7 +20375,7 @@ return ExploreController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="122">
+          <Item class="ModuleScript" referent="123">
             <Properties>
               <string name="Name">FinanceController</string>
               <string name="Source"><![CDATA[--[[
@@ -20260,7 +20459,7 @@ local function buttonRow(parent, order: number, buttons)
 	list.Wraps = true
 	list.Parent = frame
 	for i, b in ipairs(buttons) do
-		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 150, 46), TextSize = 17, LayoutOrder = i, Parent = frame, OnClick = b.OnClick })
+		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 150, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = frame, OnClick = b.OnClick })
 		if b.Disabled then
 			Components.SetDisabled(button, true)
 		end
@@ -20389,7 +20588,7 @@ return FinanceController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="123">
+          <Item class="ModuleScript" referent="124">
             <Properties>
               <string name="Name">FriendsController</string>
               <string name="Source"><![CDATA[--[[
@@ -20427,6 +20626,14 @@ FriendsController.Priority = 50
 local frame: CanvasGroup
 local elsewhere = nil -- cached list of friends in other servers
 local busy = false
+local stateAt = os.clock() -- when the circle's state (and its cooldowns) arrived
+local tickToken = 0
+
+-- "Group decision (12s)" counting down from the cooldown the server sent.
+local function cooldownText(base: string, seconds: number): string
+	local left = math.max(0, math.ceil(seconds - (os.clock() - stateAt)))
+	return if left > 0 then ("%s (%ds)"):format(base, left) else base
+end
 
 local function heading(parent, text: string, order: number)
 	Create.Label({ Text = text, TextSize = Theme.TextSize.Tiny, FontFace = Theme.Font.Heavy, TextColor3 = Theme.Color.Primary, Size = UDim2.new(1, 0, 0, 28), TextYAlignment = Enum.TextYAlignment.Bottom, LayoutOrder = order, Parent = parent })
@@ -20459,7 +20666,7 @@ local function row(parent, order: number, title: string, subtitle: string, butto
 		list.Wraps = true
 		list.Parent = bar
 		for i, b in ipairs(buttons) do
-			local button = Components.Button({ Name = b.Name, Text = b.Text, Icon = b.Icon, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 170, 44), TextSize = 17, LayoutOrder = i, Parent = bar, OnClick = b.OnClick })
+			local button = Components.Button({ Name = b.Name, Text = b.Text, Icon = b.Icon, Style = b.Style or "Secondary", Size = UDim2.fromOffset(b.Width or 170, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = bar, OnClick = b.OnClick })
 			if b.Disabled then
 				Components.SetDisabled(button, true)
 			end
@@ -20549,18 +20756,41 @@ function render()
 			end
 			row(column, 2 + i, (if m.IsLeader then "👑 " else "") .. Avatar.Line(m.DisplayName, m.Style) .. (if m.UserId == me.UserId then " (you)" else ""), memberSummary(m), buttons)
 		end
-		local eventText = if state.EventActive then "Deciding…" elseif state.EventCooldown > 0 then ("Group decision (%ds)"):format(state.EventCooldown) else "Group decision"
+		local eventText = if state.EventActive then "Deciding…" else cooldownText("Group decision", state.EventCooldown)
 		row(column, 10, "Do something together", "Start a group decision for everyone to vote on, or watch everyone's futures in a Group Life Reveal.", {
 			{ Name = "StartGroupEvent", Text = eventText, Icon = "🎲", Style = "Primary", Width = 250, Disabled = state.EventActive, OnClick = function()
 				act("PartyStartEvent")
 			end },
-			{ Name = "StartGroupReveal", Text = if state.RevealCooldown > 0 then ("Group reveal (%ds)"):format(state.RevealCooldown) else "Group reveal", Icon = "🔮", Style = "Accent", Width = 230, OnClick = function()
+			{ Name = "StartGroupReveal", Text = cooldownText("Group reveal", state.RevealCooldown), Icon = "🔮", Style = "Accent", Width = 230, OnClick = function()
 				act("PartyStartReveal")
 			end },
 			{ Name = "LeaveCircle", Text = "Leave", Icon = "🚪", Width = 130, OnClick = function()
 				act("PartyLeave")
 			end },
 		})
+		-- The waits count down on screen (a new state or render stops this one).
+		tickToken += 1
+		local token = tickToken
+		local longest = math.max(if state.EventActive then 0 else state.EventCooldown, state.RevealCooldown)
+		if os.clock() - stateAt < longest then
+			task.spawn(function()
+				while token == tickToken and UIController.Current() == "Friends" do
+					task.wait(1)
+					local eventButton = column:FindFirstChild("StartGroupEvent", true)
+					local revealButton = column:FindFirstChild("StartGroupReveal", true)
+					if token ~= tickToken or not (eventButton and revealButton) then
+						return
+					end
+					if not state.EventActive then
+						Components.SetText(eventButton, "🎲  " .. cooldownText("Group decision", state.EventCooldown))
+					end
+					Components.SetText(revealButton, "🔮  " .. cooldownText("Group reveal", state.RevealCooldown))
+					if os.clock() - stateAt >= longest then
+						return
+					end
+				end
+			end)
+		end
 	end
 
 	-- Players here
@@ -20633,7 +20863,7 @@ function render()
 			})
 		end
 	end
-	Components.Button({ Name = "RefreshFriends", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(160, 44), LayoutOrder = 99, Parent = column, OnClick = function()
+	Components.Button({ Name = "RefreshFriends", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(160, Theme.TouchTarget), LayoutOrder = 99, Parent = column, OnClick = function()
 		elsewhere = nil
 		render()
 	end })
@@ -20651,6 +20881,7 @@ end
 
 function FriendsController.Start()
 	PartyController.Changed:Connect(function()
+		stateAt = os.clock()
 		if UIController.Current() == "Friends" then
 			render()
 		end
@@ -20675,7 +20906,7 @@ return FriendsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="124">
+          <Item class="ModuleScript" referent="125">
             <Properties>
               <string name="Name">FutureController</string>
               <string name="Source"><![CDATA[--[[
@@ -20866,7 +21097,7 @@ function renderCompare()
 				Create.Label({ Text = ("%s · age %d · %s · %s"):format(card.LifeName, card.Age, card.StageName, card.Career), TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = panel })
 				Create.Label({ Text = ("%s %s %d%%   %s %s %d%%"):format(top[1].Icon, top[1].Title, top[1].Pct, top[2].Icon, top[2].Title, top[2].Pct), FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Gold, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = panel })
 				if me and me.Card then
-					Components.Button({ Name = "CompareWith", Text = "Compare", Icon = "⚖️", Style = "Accent", Size = UDim2.fromOffset(180, 44), LayoutOrder = 5, Parent = panel, OnClick = function()
+					Components.Button({ Name = "CompareWith", Text = "Compare", Icon = "⚖️", Style = "Accent", Size = UDim2.fromOffset(180, Theme.TouchTarget), LayoutOrder = 5, Parent = panel, OnClick = function()
 						compareView(me, c)
 					end })
 				end
@@ -20945,7 +21176,7 @@ return FutureController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="125">
+          <Item class="ModuleScript" referent="126">
             <Properties>
               <string name="Name">GatesController</string>
               <string name="Source"><![CDATA[--[[
@@ -21069,7 +21300,7 @@ return GatesController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="126">
+          <Item class="ModuleScript" referent="127">
             <Properties>
               <string name="Name">GraphicsController</string>
               <string name="Source"><![CDATA[--[[
@@ -21133,7 +21364,7 @@ return GraphicsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="127">
+          <Item class="ModuleScript" referent="128">
             <Properties>
               <string name="Name">HUDController</string>
               <string name="Source"><![CDATA[--[[
@@ -21214,17 +21445,31 @@ end
 local function actionBarWidth(): number
 	return #actions * 50 + math.max(0, #actions - 1) * 8
 end
-local function isCompact(): boolean
+-- "Wide": one row. "Compact": two rows (name and buttons, then money and
+-- stats). "Stacked" (phones held upright): the buttons get a row of their own
+-- so the name still fits.
+local function hudMode(): string
+	local x = UIController.GetVirtualSize().X
+	if x < 640 then
+		return "Stacked"
+	end
 	local needed = 50 + 220 + 140 + 120 + 120 + 250 + 14 * 6 + actionBarWidth() + 48
-	return UIController.GetVirtualSize().X < needed
+	return if x < needed then "Compact" else "Wide"
 end
 local function hudHeight(): number
-	return if isCompact() then 118 else 74
+	local mode = hudMode()
+	return if mode == "Stacked" then 202 elseif mode == "Compact" then 118 else 74
 end
 
--- Compact layouts use slightly smaller buttons so every action still fits.
-local function actionBar(parent, compact: boolean?)
-	local button, gap = if compact then 44 else 50, if compact then 6 else 8
+-- Compact layouts space the buttons a little closer so every action still
+-- fits; `room` (stacked layout) shrinks them further to fit the row, never
+-- below 40 points on screen.
+local function actionBar(parent, compact: boolean?, room: number?)
+	local button, gap = if compact then Theme.TouchTarget else 50, if compact then 6 else 8
+	if room and #actions > 0 then
+		local minimum = math.ceil(40 / math.max(UIController.GetScale(), 0.01))
+		button = math.max(minimum, math.min(button, math.floor((room + gap) / #actions) - gap))
+	end
 	local width = #actions * button + math.max(0, #actions - 1) * gap
 	local bar = Create("Frame", { Name = "Actions", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, button), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Parent = parent })
 	Create.List(Enum.FillDirection.Horizontal, gap, Enum.HorizontalAlignment.Right).Parent = bar
@@ -21245,7 +21490,7 @@ local function render()
 	Create.Clear(hud, true)
 	refs = {}
 	local size = UIController.GetVirtualSize()
-	local compact = isCompact()
+	local mode = hudMode()
 	local height = hudHeight()
 
 	hud.Size = UDim2.new(1, -24, 0, height)
@@ -21275,10 +21520,10 @@ local function render()
 		refs[statName] = Components.StatBar({ Name = statName, Icon = info.Icon, DisplayName = info.DisplayName, Color = info.Color, Compact = true, Size = UDim2.fromOffset(width, 40), LayoutOrder = order, Parent = parent })
 	end
 
-	if not compact then
+	if mode == "Wide" then
 		local row = Create("Frame", { Name = "Row", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = hud })
 		Create.List(Enum.FillDirection.Horizontal, 14, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center).Parent = row
-		-- Widths budgeted in isCompact(): below that width the HUD uses two rows.
+		-- Widths budgeted in hudMode(): below that width the HUD uses two rows.
 		menuButton(row, 1)
 		identityBlock(row, 220, 2)
 		chip(row, "Money", 3)
@@ -21287,20 +21532,36 @@ local function render()
 		chip(row, "Occupation", 6)
 		actionBar(hud)
 	else
+		local stacked = mode == "Stacked"
 		local top = Create("Frame", { Name = "Top", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 50), Parent = hud })
 		menuButton(top, 1).Position = UDim2.fromOffset(0, 0)
-		local barWidth = actionBar(top, true)
-		local identity = identityBlock(top, size.X - 24 - 24 - 50 - barWidth - 28, 2)
+		local barWidth = 0
+		if stacked then
+			local actionsRow = Create("Frame", { Name = "ActionsRow", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), Position = UDim2.fromOffset(0, 56), Parent = hud })
+			actionBar(actionsRow, true, size.X - 48)
+			local buttons = actionsRow:FindFirstChild("Actions") :: Frame
+			buttons.AnchorPoint = Vector2.new(0.5, 0)
+			buttons.Position = UDim2.fromScale(0.5, 0)
+		else
+			barWidth = actionBar(top, true) + 14
+		end
+		local identity = identityBlock(top, size.X - 24 - 24 - 64 - barWidth, 2)
 		identity.Position = UDim2.fromOffset(64, 0)
 
-		local bottom = Create("Frame", { Name = "Bottom", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 42), Position = UDim2.fromOffset(0, 56), Parent = hud })
+		local bottom = Create("Frame", { Name = "Bottom", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 42), Position = UDim2.fromOffset(0, if stacked then 110 else 56), Parent = hud })
 		Create.List(Enum.FillDirection.Horizontal, 12, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center).Parent = bottom
 		chip(bottom, "Money", 1)
-		local statWidth = if size.X < 700 then 110 else 140
+		-- Room left beside the money chip (~150 wide) on narrow phones.
+		local statWidth = if size.X < 700 then math.clamp(math.floor((size.X - 48 - 150 - 24) / 2), 80, 110) else 140
 		bar(bottom, "Happiness", statWidth, 2)
 		bar(bottom, "Health", statWidth, 3)
 		if size.X >= 760 then
 			chip(bottom, "Occupation", 4)
+		elseif stacked then
+			-- Phones held upright: the occupation gets a slim line of its own.
+			local line = Create("Frame", { Name = "Occupation", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), Position = UDim2.fromOffset(4, 156), Parent = hud })
+			Create.Label({ Name = "Label", Text = "", TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, Size = UDim2.fromScale(1, 1), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false, Parent = line })
+			refs.Occupation = line
 		end
 	end
 end
@@ -21473,7 +21734,7 @@ return HUDController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="128">
+          <Item class="ModuleScript" referent="129">
             <Properties>
               <string name="Name">HelpController</string>
               <string name="Source"><![CDATA[--[[
@@ -21595,7 +21856,7 @@ return HelpController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="129">
+          <Item class="ModuleScript" referent="130">
             <Properties>
               <string name="Name">InventoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -21672,7 +21933,7 @@ local function render()
 	local name = if life then life.Name else (Players.LocalPlayer.DisplayName or "You")
 
 	-- Your look
-	local look = Components.Panel({ Name = "Look", Size = UDim2.fromOffset(width, 120), Padding = 14, LayoutOrder = 1, Parent = column })
+	local look = Components.Panel({ Name = "Look", Size = UDim2.fromOffset(width, 128), Padding = 14, LayoutOrder = 1, Parent = column })
 	Avatar.Badge({ Style = style, Size = 90, Parent = look })
 	Create.Label({ Name = "LookName", Text = Avatar.Line(name, style), RichText = true, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H3, Position = UDim2.fromOffset(106, 8), Size = UDim2.new(1, -110, 0, 30), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, Parent = look })
 	local owned = 0
@@ -21680,7 +21941,7 @@ local function render()
 		owned += 1
 	end
 	Create.Label({ Text = ("🪙 %s Coins · %d of %d items owned"):format(Format.Commas(data.Coins), owned, #Catalog.Items), TextColor3 = Theme.Color.TextDim, Position = UDim2.fromOffset(106, 44), Size = UDim2.new(1, -110, 0, 24), Parent = look })
-	Components.Button({ Name = "OpenShop", Text = "Shop", Icon = "🛍️", Style = "Accent", Size = UDim2.fromOffset(140, 40), Position = UDim2.fromOffset(106, 72), TextSize = 17, Parent = look, OnClick = function()
+	Components.Button({ Name = "OpenShop", Text = "Shop", Icon = "🛍️", Style = "Accent", Size = UDim2.fromOffset(140, Theme.TouchTarget), Position = UDim2.fromOffset(106, 70), TextSize = 17, Parent = look, OnClick = function()
 		ShopController.Open()
 	end })
 
@@ -21689,16 +21950,16 @@ local function render()
 	for i, slotId in ipairs(Catalog.SlotOrder) do
 		local slot = Catalog.Slots[slotId]
 		local item = Catalog.Get(data.Inventory.Equipped[slotId])
-		local row = Create("Frame", { Name = "Slot_" .. slotId, BackgroundColor3 = Theme.Color.SurfaceHigh, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(width, 52), LayoutOrder = 2 + i, Parent = column }, { Create.Corner(Theme.RadiusSmall), Create.Padding(4, 12) })
+		local row = Create("Frame", { Name = "Slot_" .. slotId, BackgroundColor3 = Theme.Color.SurfaceHigh, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(width, 60), LayoutOrder = 2 + i, Parent = column }, { Create.Corner(Theme.RadiusSmall), Create.Padding(6, 12) })
 		Create.Label({ Text = slot.Name, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.Small, Size = UDim2.new(0.28, 0, 1, 0), TextWrapped = false, Parent = row })
 		Create.Label({ Name = "Equipped", Text = if item then item.Icon .. " " .. item.Name else "Default", FontFace = Theme.Font.Bold, Position = UDim2.fromScale(0.28, 0), Size = UDim2.new(0.4, 0, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-		local buttons = Create("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(230, 40), Parent = row })
+		local buttons = Create("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(230, Theme.TouchTarget), Parent = row })
 		Create.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = buttons
-		Components.Button({ Name = "Change", Text = "Change", Style = "Secondary", Size = UDim2.fromOffset(110, 38), TextSize = 16, LayoutOrder = 1, Parent = buttons, OnClick = function()
+		Components.Button({ Name = "Change", Text = "Change", Style = "Secondary", Size = UDim2.fromOffset(110, Theme.TouchTarget), TextSize = 16, LayoutOrder = 1, Parent = buttons, OnClick = function()
 			ShopController.Open(slot.Category)
 		end })
 		if item then
-			Components.Button({ Name = "Remove", Text = "Remove", Style = "Ghost", Size = UDim2.fromOffset(110, 38), TextSize = 16, LayoutOrder = 2, Parent = buttons, OnClick = function()
+			Components.Button({ Name = "Remove", Text = "Remove", Style = "Ghost", Size = UDim2.fromOffset(110, Theme.TouchTarget), TextSize = 16, LayoutOrder = 2, Parent = buttons, OnClick = function()
 				act("ShopUnequip", slotId)
 			end })
 		end
@@ -21757,7 +22018,7 @@ return InventoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="130">
+          <Item class="ModuleScript" referent="131">
             <Properties>
               <string name="Name">LeaderboardController</string>
               <string name="Source"><![CDATA[--[[
@@ -21877,24 +22138,26 @@ function render()
 	list.Wraps = true
 	list.Parent = boards
 	for i, board in ipairs(Leaderboards.List) do
-		Components.Button({ Name = "Board_" .. board.Id, Text = board.Name, Icon = board.Icon, Style = if board.Id == boardId then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 240 else 196, 44), TextSize = 16, LayoutOrder = i, Parent = boards, OnClick = function()
+		Components.Button({ Name = "Board_" .. board.Id, Text = board.Name, Icon = board.Icon, Style = if board.Id == boardId then "Primary" else "Secondary", Size = UDim2.fromOffset(if UIController.IsNarrow() then 240 else 196, Theme.TouchTarget), TextSize = 16, LayoutOrder = i, Parent = boards, OnClick = function()
 			if not loading then
 				boardId = board.Id
 				render()
 			end
 		end })
 	end
-	local scopes = Create("Frame", { Name = "Scopes", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 46), LayoutOrder = 2, Parent = column })
+	local scopes = Create("Frame", { Name = "Scopes", BackgroundTransparency = 1, Size = UDim2.fromOffset(width, Theme.TouchTarget), LayoutOrder = 2, Parent = column })
 	Create.List(Enum.FillDirection.Horizontal, 8).Parent = scopes
+	-- Three buttons share the row on narrow screens.
+	local scopeWidth = math.min(160, math.floor((width - 16) / 3))
 	for i, s in ipairs({ { "Global", "🌍" }, { "Friends", "🤝" } }) do
-		Components.Button({ Name = "Scope_" .. s[1], Text = s[1], Icon = s[2], Style = if scope == s[1] then "Accent" else "Secondary", Size = UDim2.fromOffset(160, 44), TextSize = 17, LayoutOrder = i, Parent = scopes, OnClick = function()
+		Components.Button({ Name = "Scope_" .. s[1], Text = s[1], Icon = s[2], Style = if scope == s[1] then "Accent" else "Secondary", Size = UDim2.fromOffset(scopeWidth, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = scopes, OnClick = function()
 			if not loading then
 				scope = s[1]
 				render()
 			end
 		end })
 	end
-	Components.Button({ Name = "Refresh", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(140, 44), TextSize = 16, LayoutOrder = 3, Parent = scopes, OnClick = function()
+	Components.Button({ Name = "Refresh", Text = "Refresh", Icon = "🔄", Style = "Ghost", Size = UDim2.fromOffset(math.min(140, scopeWidth), Theme.TouchTarget), TextSize = 16, LayoutOrder = 3, Parent = scopes, OnClick = function()
 		cache[boardId .. ":" .. scope] = nil
 		render()
 	end })
@@ -21923,7 +22186,7 @@ return LeaderboardController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="131">
+          <Item class="ModuleScript" referent="132">
             <Properties>
               <string name="Name">LifeHistoryController</string>
               <string name="Source"><![CDATA[--[[
@@ -22113,11 +22376,19 @@ function openDetail(entry)
 	lines(scroll, journeyLines, 60)
 end
 
+-- Replays a finished life's reveal. Its end card: Live Again starts a new
+-- life, Life History opens the history, Close goes back to where you were.
 function LifeHistoryController.Replay(entry)
 	task.spawn(function()
 		local action = RevealController.PlayFinal(entry, { Replay = true })
 		if action == "Again" then
 			UIController.Show("SlotSelect", "New")
+		elseif action == "History" then
+			if UIController.Current() == "LifeHistory" then
+				openDetail(entry) -- already here: back to the life you were looking at
+			else
+				UIController.Show("LifeHistory")
+			end
 		end
 	end)
 end
@@ -22190,7 +22461,7 @@ return LifeHistoryController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="132">
+          <Item class="ModuleScript" referent="133">
             <Properties>
               <string name="Name">LifestyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -22326,7 +22597,7 @@ return LifestyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="133">
+          <Item class="ModuleScript" referent="134">
             <Properties>
               <string name="Name">LoadingController</string>
               <string name="Source"><![CDATA[--[[
@@ -22473,7 +22744,7 @@ return LoadingController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="134">
+          <Item class="ModuleScript" referent="135">
             <Properties>
               <string name="Name">MapController</string>
               <string name="Source"><![CDATA[--[[
@@ -22494,6 +22765,7 @@ local World = require(Shared.Data.World)
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
 local Create = require(UILib.Create)
+local Components = require(UILib.Components)
 
 local DataController = require(script.Parent.DataController)
 local UIController = require(script.Parent.UIController)
@@ -22601,7 +22873,11 @@ end
 function MapController.Open()
 	local handle = UIController.OpenPanel({ Name = "MapModal", Title = "🗺️  " .. World.TownName, Width = 640, Height = 720 })
 	handle.Subtitle.Text = "Tap a place to get directions"
-	local size = math.min(540, UIController.GetVirtualSize().X - 80, UIController.GetVirtualSize().Y - 200)
+	local virtual = UIController.GetVirtualSize()
+	local size = math.min(540, virtual.X - 80, virtual.Y - 200)
+	-- On a short screen (a phone held sideways) the map is too small to tap
+	-- accurately, so the places are also listed as buttons under it.
+	local small = size < 320
 	local map = Create("Frame", { Name = "Map", BackgroundColor3 = Color3.fromHex("#3FA7D6"), Size = UDim2.fromOffset(size, size), LayoutOrder = 1, ClipsDescendants = true, Parent = handle.Scroll }, { Create.Corner(Theme.RadiusSmall) })
 	local grass = Color3.fromHex("#5DA34B")
 	rect(map, "LandNorth", -320, -320, 320, 150, size, grass)
@@ -22627,11 +22903,13 @@ function MapController.Open()
 			cell.BackgroundTransparency = if open then 0.25 else 0.55
 		end
 		Create.Corner(UDim.new(0, 6)).Parent = cell
-		local button = Create("TextButton", { Name = "Go", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = cell })
-		button.Activated:Connect(function()
-			UIController.ClosePanel()
-			MapController.SetWaypoint(d.Id)
-		end)
+		if not small then
+			local button = Create("TextButton", { Name = "Go", Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = cell })
+			button.Activated:Connect(function()
+				UIController.ClosePanel()
+				MapController.SetWaypoint(d.Id)
+			end)
+		end
 		Create.Label({ Name = "Icon", Text = (if open then d.Icon else "🔒"), TextScaled = true, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromScale(0.25, 0.12), Size = UDim2.fromScale(0.5, 0.42), ZIndex = 4, Parent = cell })
 		Create.Label({ Name = "Name", Text = d.Name, TextScaled = true, FontFace = Theme.Font.Bold, TextColor3 = Theme.Color.Black, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.fromScale(0.05, 0.58), Size = UDim2.fromScale(0.9, 0.28), ZIndex = 4, Parent = cell })
 	end
@@ -22653,7 +22931,23 @@ function MapController.Open()
 		end
 	end)
 
-	Create.Label({ Name = "Legend", Text = ("🔴 You · 🔒 opens later in life (Downtown & Harbour at %d, University & Career Row at %d, Sunset Club at %d)"):format(World.StageAges[2], World.StageAges[3], World.StageAges[6]), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 2, Parent = handle.Scroll })
+	if small then
+		local inner = math.min(640, virtual.X - 24) - 40 - 14
+		local perRow = if inner >= 560 then 3 else 2
+		local placeWidth = math.floor((inner - 8 * (perRow - 1)) / perRow)
+		local places = Create("Frame", { Name = "Places", BackgroundTransparency = 1, Size = UDim2.fromOffset(inner, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = handle.Scroll })
+		local list = Create.List(Enum.FillDirection.Horizontal, 8)
+		list.Wraps = true
+		list.Parent = places
+		for i, d in ipairs(World.Districts) do
+			local open = World.IsUnlocked(d.Id, current)
+			Components.Button({ Name = "Place_" .. d.Id, Text = d.Name, Icon = if open then d.Icon else "🔒", Style = "Secondary", Size = UDim2.fromOffset(placeWidth, Theme.TouchTarget), TextSize = 16, LayoutOrder = i, Parent = places, OnClick = function()
+				UIController.ClosePanel()
+				MapController.SetWaypoint(d.Id)
+			end })
+		end
+	end
+	Create.Label({ Name = "Legend", Text = ("🔴 You · 🔒 opens later in life (Downtown & Harbour at %d, University & Career Row at %d, Sunset Club at %d)"):format(World.StageAges[2], World.StageAges[3], World.StageAges[6]), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 3, Parent = handle.Scroll })
 	return handle
 end
 
@@ -22684,7 +22978,7 @@ return MapController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="135">
+          <Item class="ModuleScript" referent="136">
             <Properties>
               <string name="Name">MenuController</string>
               <string name="Source"><![CDATA[--[[
@@ -22786,6 +23080,7 @@ function MenuController.ContinueSlot(slotId: string)
 	local ok, reason = Net.Invoke("ContinueLife", slotId)
 	busy = false
 	if ok then
+		require(script.Parent.DecisionController).LifeChanging(slotId, false)
 		UIController.Show("Game")
 	else
 		NotificationController.Notify({ Title = "Couldn't continue", Text = errorText(reason), Kind = "Error" })
@@ -22924,6 +23219,11 @@ local function buildLifeCard(parent, width: number, life, layoutOrder: number)
 	return card
 end
 
+-- "🪙 120 coins · 3 lives lived" under the menu.
+local function coinsText(data): string
+	return ("🪙 %d coins · %d %s lived"):format(data.Coins, #data.LifeHistory, if #data.LifeHistory == 1 then "life" else "lives")
+end
+
 local function renderMenu()
 	Create.Clear(menuFrame, true)
 	local data = DataController.Get()
@@ -23018,7 +23318,7 @@ local function renderMenu()
 
 	Create.Label({
 		Name = "Coins",
-		Text = ("🪙 %d coins · %d %s lived"):format(data.Coins, #data.LifeHistory, if #data.LifeHistory == 1 then "life" else "lives"),
+		Text = coinsText(data),
 		TextSize = Theme.TextSize.Small,
 		TextColor3 = Theme.Color.Gold,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -23127,7 +23427,9 @@ local function slotCard(parent, slotId: string, index: number, life, width: numb
 				})
 				if confirmed then
 					local ok, reason = Net.Invoke("DeleteLife", slotId)
-					if not ok then
+					if ok then
+						require(script.Parent.DecisionController).LifeDeleted(slotId)
+					else
 						NotificationController.Notify({ Title = "Couldn't delete", Text = errorText(reason), Kind = "Error" })
 					end
 				end
@@ -23193,17 +23495,37 @@ local function renderNameEntry()
 	end)
 	local size = UIController.GetVirtualSize()
 	local width = math.min(580, size.X - 32)
+	-- Short screens (phones held sideways): a tighter panel that scrolls if it
+	-- still doesn't fit. Otherwise it sits centred under the header.
+	local short = size.Y < 560
+	local padding = if short then 18 else 26
+	local scroll = Layout.Scroll(nameFrame)
+	local spacer = Create("Frame", { Name = "Spacer", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 0), LayoutOrder = 0, Parent = scroll })
 	local panel = Components.Panel({
 		Name = "NamePanel",
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 20),
-		Padding = 26,
-		Parent = nameFrame,
+		LayoutOrder = 1,
+		Padding = padding,
+		Parent = scroll,
 	})
-	Create.List(Enum.FillDirection.Vertical, 14, Enum.HorizontalAlignment.Center).Parent = panel
-	Create.Label({ Text = "👶", TextSize = 54, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(1, 0, 0, 60), LayoutOrder = 1, Parent = panel })
+	local function centre()
+		local scale = UIController.GetScale()
+		local window, panelSize = scroll.AbsoluteWindowSize, panel.AbsoluteSize
+		if typeof(window) ~= "Vector2" or typeof(panelSize) ~= "Vector2" or scale <= 0 then
+			return
+		end
+		-- Free height inside the list (its padding is 8 + 24, the gap 12).
+		local free = (window.Y - panelSize.Y) / scale - 32 - 12
+		spacer.Size = UDim2.fromOffset(1, math.max(0, math.floor(free / 2)))
+	end
+	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(centre)
+	scroll:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(centre)
+	task.defer(centre)
+	Create.List(Enum.FillDirection.Vertical, if short then 10 else 14, Enum.HorizontalAlignment.Center).Parent = panel
+	if not short then
+		Create.Label({ Text = "👶", TextSize = 54, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(1, 0, 0, 60), LayoutOrder = 1, Parent = panel })
+	end
 	Create.Label({ Text = "Who will you become?", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, TextXAlignment = Enum.TextXAlignment.Center, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = panel })
 	Create.Label({ Text = "Choose a name for your new life. You'll start at age 5.", TextColor3 = Theme.Color.TextDim, TextXAlignment = Enum.TextXAlignment.Center, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = panel })
 
@@ -23217,7 +23539,7 @@ local function renderNameEntry()
 		TextSize = 28,
 		TextColor3 = Theme.Color.Text,
 		BackgroundColor3 = Theme.Color.Background,
-		Size = UDim2.new(1, 0, 0, 64),
+		Size = UDim2.new(1, 0, 0, if short then 56 else 64),
 		LayoutOrder = 4,
 		Parent = panel,
 	}, { Create.Corner(Theme.RadiusSmall), Create.Stroke(Theme.Color.Stroke, 2, 0.2) })
@@ -23247,7 +23569,7 @@ local function renderNameEntry()
 			table.insert(labels, perk.Icon .. " " .. perk.Name)
 		end
 		local about = nil
-		Components.Selector({ Label = ("🌟 Legacy level %d"):format(Legacy.Level(data.Lifetime.LivesCompleted)), Options = options, Labels = labels, Value = "None", LayoutOrder = 6, Parent = panel, OnChanged = function(value)
+		Components.Selector({ Width = width - padding * 2, Label = ("🌟 Legacy level %d"):format(Legacy.Level(data.Lifetime.LivesCompleted)), Options = options, Labels = labels, Value = "None", LayoutOrder = 6, Parent = panel, OnChanged = function(value)
 			perkChoice = if value == "None" then nil else value
 			about.Text = if perkChoice then "Reborn with " .. Legacy.ById[perkChoice].Description else "Start fresh, or be reborn with a perk from your past lives."
 		end })
@@ -23256,7 +23578,7 @@ local function renderNameEntry()
 
 	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = 8, Parent = panel })
 	Create.List(Enum.FillDirection.Horizontal, 12, Enum.HorizontalAlignment.Center).Parent = row
-	local half = math.floor((width - 52 - 12) / 2)
+	local half = math.floor((width - padding * 2 - 12) / 2)
 	Components.Button({
 		Text = "Random",
 		Icon = "🎲",
@@ -23281,6 +23603,7 @@ local function renderNameEntry()
 		busy = false
 		Components.SetDisabled(startButton, false)
 		if ok then
+			require(script.Parent.DecisionController).LifeChanging(pendingSlot, true)
 			UIController.Show("Game")
 		else
 			errorLabel.Text = errorText(result)
@@ -23375,10 +23698,15 @@ function MenuController.Start()
 			renderMenu()
 		end
 	end)
-	-- Keep the 🔔 count and 🎁 sparkle up to date without rebuilding the menu.
+	-- Keep the 🔔 count, 🎁 sparkle and coins up to date without rebuilding the menu.
 	local function refreshBadges()
 		if UIController.Current() ~= "Menu" then
 			return
+		end
+		local data = DataController.Get()
+		local coins = menuFrame:FindFirstChild("Coins", true)
+		if data and coins and coins:IsA("TextLabel") then
+			coins.Text = coinsText(data)
 		end
 		for _, item in ipairs(MENU_ITEMS) do
 			if item.TextFn and item.Id then
@@ -23397,7 +23725,7 @@ return MenuController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="136">
+          <Item class="ModuleScript" referent="137">
             <Properties>
               <string name="Name">NotificationController</string>
               <string name="Source"><![CDATA[--[[
@@ -23578,7 +23906,7 @@ return NotificationController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="137">
+          <Item class="ModuleScript" referent="138">
             <Properties>
               <string name="Name">PartyController</string>
               <string name="Source"><![CDATA[--[[
@@ -23593,6 +23921,8 @@ return NotificationController
 	  • shows city-event invitations with Join / Skip, and a summary
 ]]
 
+local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -23662,6 +23992,30 @@ local function setState(newState)
 end
 
 -- ===== Small prompt cards (invites, city events) =====
+--[[
+	A card never takes the gamepad selection by itself (A would answer it
+	in the middle of a choice). Y jumps to the newest card's buttons, and
+	the selection goes back where it was when the card closes.
+]]
+local openCards = {} -- oldest first: { Card, FirstButton }
+local beforeCard: GuiObject? = nil -- what was selected before Y
+
+local function answerKey(_, inputState)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	local newest = openCards[#openCards]
+	if not newest then
+		return Enum.ContextActionResult.Pass
+	end
+	local selected = GuiService.SelectedObject
+	if not (selected and selected:IsDescendantOf(newest.Card)) then
+		beforeCard = selected
+	end
+	UIController.Focus(newest.FirstButton)
+	return Enum.ContextActionResult.Sink
+end
+
 local function promptCard(name: string, title: string, body: string, seconds: number, buttons)
 	local card = Create("CanvasGroup", {
 		Name = name,
@@ -23674,21 +24028,39 @@ local function promptCard(name: string, title: string, body: string, seconds: nu
 	Create.Label({ Text = title, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H3, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = card })
 	Create.Label({ Text = body, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.Small, AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = card })
 	local timer = Create.Label({ Name = "Timer", Text = "", TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, LayoutOrder = 3, Parent = card })
-	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = 4, Parent = card })
+	local row = Create("Frame", { Name = "Buttons", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), LayoutOrder = 4, Parent = card })
 	Create.List(Enum.FillDirection.Horizontal, 10).Parent = row
+	-- The buttons share the row, so they fit however narrow the card is.
+	local share = 1 / math.max(1, #buttons)
+	local gapShare = math.ceil(10 * (#buttons - 1) * share)
 	local done = false
+	local entry = { Card = card, FirstButton = nil }
 	local function close()
 		if done then
 			return
 		end
 		done = true
+		local index = table.find(openCards, entry)
+		if index then
+			table.remove(openCards, index)
+		end
+		if #openCards == 0 then
+			ContextActionService:UnbindAction("CYL_AnswerPrompt")
+		end
+		local selected = GuiService.SelectedObject
+		if selected and selected:IsDescendantOf(card) then
+			local back = beforeCard
+			beforeCard = nil
+			GuiService.SelectedObject = nil
+			UIController.Focus(back) -- or the screen's own default, if that's gone
+		end
 		Anim.Fade(card, false, 0.2)
 		task.delay(0.3, function()
 			card:Destroy()
 		end)
 	end
 	for i, b in ipairs(buttons) do
-		Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or (if i == 1 then "Primary" else "Secondary"), Size = UDim2.fromOffset(b.Width or 170, 46), TextSize = 18, LayoutOrder = i, Parent = row, OnClick = function()
+		local button = Components.Button({ Name = b.Name, Text = b.Text, Style = b.Style or (if i == 1 then "Primary" else "Secondary"), Size = UDim2.new(share, -gapShare, 1, 0), TextSize = 18, LayoutOrder = i, Parent = row, OnClick = function()
 			if done then
 				return
 			end
@@ -23697,13 +24069,17 @@ local function promptCard(name: string, title: string, body: string, seconds: nu
 				task.spawn(b.OnClick)
 			end
 		end })
+		entry.FirstButton = entry.FirstButton or button
 	end
+	table.insert(openCards, entry)
+	ContextActionService:BindAction("CYL_AnswerPrompt", answerKey, false, Enum.KeyCode.ButtonY)
 	Anim.Fade(card, true, 0.2)
 	AudioController.Play("Notify")
 	task.spawn(function()
 		local deadline = os.clock() + seconds
 		while not done and os.clock() < deadline do
-			timer.Text = ("%ds left"):format(math.ceil(deadline - os.clock()))
+			local hint = if UIController.UsingGamepad() then "  ·  🎮 Y to answer" else ""
+			timer.Text = ("%ds left"):format(math.ceil(deadline - os.clock())) .. hint
 			task.wait(0.5)
 		end
 		close()
@@ -23811,23 +24187,28 @@ function renderVote()
 			if Components.OnClickSound then
 				Components.OnClickSound()
 			end
-			vote.MyVote = choice.Id
+			local current = vote
+			local before = current.MyVote
+			current.MyVote = choice.Id
 			renderVote()
 			local ok, result = Net.Invoke("PartyVote", payload.EventId, choice.Id)
 			if not ok then
 				NotificationController.Notify({ Title = "Vote not counted", Text = PartyController.ErrorText(result), Kind = "Warning" })
+				-- The ✅ goes back to what the server actually has.
+				if vote == current and current.MyVote == choice.Id and not current.Result then
+					current.MyVote = before
+					renderVote()
+				end
 			end
 		end)
 	end
 end
 
-local function onGroupEvent(payload)
-	vote = { Payload = payload, Votes = {}, MyVote = nil, Deadline = os.clock() + (payload.Seconds or 40) }
+local function openVote(current)
+	local payload = current.Payload
 	local handle = UIController.OpenPanel({ Name = "GroupEventModal", Title = payload.Icon .. "  Group Decision: " .. payload.Title, Width = 760 })
-	vote.Handle = handle
-	AudioController.Play("Notify")
+	current.Handle = handle
 	renderVote()
-	local current = vote
 	task.spawn(function()
 		while vote == current and handle.IsOpen() and not current.Result do
 			local left = math.max(0, math.ceil(current.Deadline - os.clock()))
@@ -23835,6 +24216,21 @@ local function onGroupEvent(payload)
 			task.wait(0.5)
 		end
 	end)
+end
+
+local function onGroupEvent(payload)
+	vote = { Payload = payload, Votes = {}, MyVote = nil, Deadline = os.clock() + (payload.Seconds or 40) }
+	local current = vote
+	AudioController.Play("Notify")
+	-- Mid-trade or mid-reveal, the vote waits until the player is free.
+	local now = UIController.OpenPanelWhenFree(function()
+		if vote == current and not current.Result and os.clock() < current.Deadline then
+			openVote(current)
+		end
+	end)
+	if not now then
+		NotificationController.Notify({ Title = payload.Icon .. " Group decision", Text = ("Your Life Circle is voting on “%s”. The vote opens as soon as you're free."):format(payload.Title), Kind = "Important", Duration = 5 })
+	end
 end
 
 local function onGroupVote(update)
@@ -23861,11 +24257,7 @@ local function changeLines(result)
 	return parts
 end
 
-local function onGroupResult(result)
-	local handle = if vote and vote.Payload.EventId == result.EventId and vote.Handle.IsOpen() then vote.Handle else nil
-	if vote and vote.Payload.EventId == result.EventId then
-		vote.Result = result
-	end
+local function showResult(result, handle)
 	if not handle then
 		handle = UIController.OpenPanel({ Name = "GroupEventModal", Title = result.Icon .. "  Group Decision: " .. result.Title, Width = 760 })
 	end
@@ -23889,6 +24281,26 @@ local function onGroupResult(result)
 	AudioController.Play("Positive")
 end
 
+local function onGroupResult(result)
+	local current = if vote and vote.Payload.EventId == result.EventId then vote else nil
+	if current then
+		current.Result = result
+		if current.Handle and current.Handle.IsOpen() then
+			showResult(result, current.Handle)
+			return
+		end
+	end
+	-- The result waits the same way, unless a newer vote has started by then.
+	local now = UIController.OpenPanelWhenFree(function()
+		if vote == nil or vote == current or vote.Result ~= nil then
+			showResult(result)
+		end
+	end)
+	if not now then
+		NotificationController.Notify({ Title = result.Icon .. " Group decision made", Text = "The group chose: " .. result.ChoiceText .. ". The full story opens as soon as you're free.", Kind = "Info", Duration = 5 })
+	end
+end
+
 -- ===== City events =====
 local function onCityEvent(event)
 	if not event.Eligible then
@@ -23898,7 +24310,7 @@ local function onCityEvent(event)
 		return
 	end
 	promptCard("City" .. event.EventId, event.Icon .. " " .. event.Title, event.Description, event.Seconds or 45, {
-		{ Name = "CityJoin", Text = event.JoinText, Width = 220, OnClick = function()
+		{ Name = "CityJoin", Text = event.JoinText, OnClick = function()
 			local ok, result = Net.Invoke("CityEventRespond", event.EventId, true)
 			if ok and result.Joined then
 				local lines = changeLines(result)
@@ -23907,7 +24319,7 @@ local function onCityEvent(event)
 				NotificationController.Notify({ Title = "Couldn't join", Text = PartyController.ErrorText(result), Kind = "Warning" })
 			end
 		end },
-		{ Name = "CitySkip", Text = event.SkipText, Width = 220, OnClick = function()
+		{ Name = "CitySkip", Text = event.SkipText, OnClick = function()
 			Net.Invoke("CityEventRespond", event.EventId, false)
 		end },
 	})
@@ -23958,7 +24370,7 @@ return PartyController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="138">
+          <Item class="ModuleScript" referent="139">
             <Properties>
               <string name="Name">PeopleController</string>
               <string name="Source"><![CDATA[--[[
@@ -24079,7 +24491,7 @@ local function personRow(parent, life, person, order: number, narrow: boolean, c
 	local buttons = Create("Frame", {
 		Name = "Actions",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(if narrow then 0 else 330, 46),
+		Size = UDim2.fromOffset(if narrow then 0 else 330, Theme.TouchTarget),
 		AutomaticSize = if narrow then Enum.AutomaticSize.X else Enum.AutomaticSize.None,
 		AnchorPoint = if narrow then Vector2.new(0, 1) else Vector2.new(1, 0.5),
 		Position = if narrow then UDim2.fromScale(0, 1) else UDim2.fromScale(1, 0.5),
@@ -24088,7 +24500,7 @@ local function personRow(parent, life, person, order: number, narrow: boolean, c
 	Create.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = buttons
 	local options = if person.Role == "Ex" then { { "Talk", "💬 Talk" } } else { { "Time", "⏰ Time" }, { "Gift", "🎁 " .. Format.Money(People.GiftCost(life)) }, { "Talk", "💬 Talk" } }
 	for i, option in ipairs(options) do
-		local button = Components.Button({ Name = option[1], Text = option[2], Style = "Secondary", Size = UDim2.fromOffset(104, 44), TextSize = 17, LayoutOrder = i, Parent = buttons, OnClick = function()
+		local button = Components.Button({ Name = option[1], Text = option[2], Style = "Secondary", Size = UDim2.fromOffset(104, Theme.TouchTarget), TextSize = 17, LayoutOrder = i, Parent = buttons, OnClick = function()
 			act("Interact", person.Id, option[1])
 		end })
 		if not canAct then
@@ -24172,7 +24584,7 @@ return PeopleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="139">
+          <Item class="ModuleScript" referent="140">
             <Properties>
               <string name="Name">ProfileController</string>
               <string name="Source"><![CDATA[--[[
@@ -24295,7 +24707,7 @@ return ProfileController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="140">
+          <Item class="ModuleScript" referent="141">
             <Properties>
               <string name="Name">RevealController</string>
               <string name="Source"><![CDATA[--[[
@@ -24338,6 +24750,7 @@ local RevealController = {}
 RevealController.Priority = 46
 
 local gui: ScreenGui
+local releaseFocus: (() -> ())? = nil -- hands the gamepad selection back when the reveal ends
 local root: Frame
 local uiScale: UIScale
 local playing = false
@@ -24354,11 +24767,33 @@ local function screenSize(): Vector2
 	return absolute
 end
 
+-- The reveal fills the whole screen; its buttons stay inside the safe area
+-- (clear of the notch and Roblox's buttons). Returns the top and right
+-- insets in this GUI's units.
+local function safeInsets(): (number, number)
+	local position, safeSize = UIController.GetSafeArea()
+	local absolute = screenSize()
+	if not position or not safeSize or not absolute then
+		return 0, 0
+	end
+	local scale = UIController.GetScale()
+	return math.max(0, position.Y / scale), math.max(0, (absolute.X - position.X - safeSize.X) / scale)
+end
+
+local skip: GuiObject? = nil
+local function placeSkip()
+	if skip and skip.Parent then
+		local top, right = safeInsets()
+		skip.Position = UDim2.new(1, -16 - math.ceil(right), 0, 16 + math.ceil(top))
+	end
+end
+
 local function layout()
 	local scale = UIController.GetScale()
 	uiScale.Scale = scale
 	local absolute = screenSize()
 	root.Size = UDim2.fromOffset(math.floor(absolute.X / scale), math.floor(absolute.Y / scale))
+	placeSkip()
 end
 
 local function size(): Vector2
@@ -24460,7 +24895,7 @@ local function skipButton()
 		Name = "RevealSkip",
 		Text = "Skip ▶▶",
 		Style = "Ghost",
-		Size = UDim2.fromOffset(130, 46),
+		Size = UDim2.fromOffset(130, Theme.TouchTarget),
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -16, 0, 16),
 		TextSize = 18,
@@ -24470,6 +24905,8 @@ local function skipButton()
 		end,
 	})
 	button.ZIndex = 30
+	skip = button
+	placeSkip()
 	return button
 end
 
@@ -24704,6 +25141,7 @@ end
 -- ===== Session control =====
 local function begin()
 	playing = true
+	UIController.HoldPanels("Reveal", true) -- a group vote waits rather than open unseen underneath
 	session.Fast = false
 	session.Skip = false
 	gui.Enabled = true
@@ -24720,12 +25158,21 @@ local function begin()
 	stage.ZIndex = 2
 	skipButton()
 	layout()
+	-- The gamepad selection moves to Skip, so A can't press a hidden choice underneath.
+	releaseFocus = UIController.PushFocusRegion(root, function()
+		return skip
+	end)
 end
 
 local function finish()
 	playing = false
 	gui.Enabled = false
 	Create.Clear(root)
+	if releaseFocus then
+		releaseFocus()
+		releaseFocus = nil
+	end
+	UIController.HoldPanels("Reveal", false)
 	require(script.Parent.ShowcaseController).End() -- never leave the camera flying
 end
 
@@ -24738,8 +25185,18 @@ function RevealController.Skip()
 end
 
 -- ===== Stage reveal =====
+-- Reveals take turns: one that arrives while another is showing (your stage
+-- reveal during a Group Life Reveal) plays after it rather than being lost.
+local function waitTurn(limit: number): boolean
+	local waited = 0
+	while playing and waited < limit do
+		waited += task.wait(0.25)
+	end
+	return not playing
+end
+
 function RevealController.PlayStage(reveal)
-	if playing then
+	if not waitTurn(180) then
 		return
 	end
 	begin()
@@ -24856,7 +25313,7 @@ end
 
 function RevealController.PlayFinal(entry, options)
 	options = options or {}
-	if playing then
+	if not waitTurn(180) then
 		return "Menu"
 	end
 	begin()
@@ -24934,6 +25391,51 @@ function RevealController.PlayFinal(entry, options)
 		end
 		worth.Text = Format.Money(entry.NetWorth)
 		pause(1.6)
+	end
+
+	-- 4b. How happy it was (money isn't everything)
+	local happiness = entry.Stats and tonumber(entry.Stats.Happiness)
+	if happiness then
+		happiness = math.clamp(math.round(happiness), 0, 100)
+	end
+	if not session.Skip and happiness then
+		local s4b = newStep()
+		local c4b = column(s4b, width)
+		label(c4b, { Text = "How happy you were", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H1, LayoutOrder = 1 })
+		local face = if happiness >= 80 then "😄" elseif happiness >= 60 then "🙂" elseif happiness >= 40 then "😌" elseif happiness >= 20 then "😔" else "😢"
+		local score = label(c4b, { Name = "RevealHappiness", Text = face .. " 0", FontFace = Theme.Font.Heavy, TextSize = 64, TextColor3 = StatDefinitions.Info.Happiness.Color, LayoutOrder = 2 })
+		label(c4b, { Text = "happiness out of 100", TextColor3 = Theme.Color.TextDim, LayoutOrder = 3 })
+		local verdict = if happiness >= 80 then "A truly happy life. You found what mattered to you."
+			elseif happiness >= 60 then "A happy life, with plenty to smile about."
+			elseif happiness >= 40 then "Ups and downs, like most lives. You made it through."
+			elseif happiness >= 20 then "A hard road. Not every life is easy, and that's okay."
+			else "A difficult life. Next time, maybe a different path?"
+		label(c4b, { Text = verdict, TextSize = Theme.TextSize.H3, LayoutOrder = 4 })
+		local others = {}
+		for _, statName in ipairs({ "Health", "Relationships" }) do
+			local value = tonumber(entry.Stats[statName])
+			if value then
+				value = math.round(value)
+				local info = StatDefinitions.Info[statName]
+				table.insert(others, ("%s %s %d"):format(info.Icon, info.DisplayName, value))
+			end
+		end
+		if tonumber(entry.Overall) then
+			table.insert(others, ("⭐ Life score %d"):format(math.round(entry.Overall)))
+		end
+		if #others > 0 then
+			label(c4b, { Text = table.concat(others, "   ·   "), TextColor3 = Theme.Color.TextDim, LayoutOrder = 5 })
+		end
+		local steps = 30
+		for i = 1, steps do
+			if session.Fast or session.Skip then
+				break
+			end
+			score.Text = ("%s %d"):format(face, math.floor(happiness * i / steps + 0.5))
+			task.wait(1 / 30)
+		end
+		score.Text = ("%s %d"):format(face, happiness)
+		pause(1.8)
 	end
 
 	-- 5. Achievements, moments, mistakes
@@ -25018,11 +25520,7 @@ end
 -- ===== Group Life Reveal (a Life Circle watches together) =====
 function RevealController.PlayGroup(payload)
 	-- If another reveal is showing (e.g. your own stage reveal), wait for it.
-	local waited = 0
-	while playing and waited < 90 do
-		waited += task.wait(0.25)
-	end
-	if playing then
+	if not waitTurn(90) then
 		return
 	end
 	begin()
@@ -25111,7 +25609,7 @@ return RevealController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="141">
+          <Item class="ModuleScript" referent="142">
             <Properties>
               <string name="Name">SettingsController</string>
               <string name="Source"><![CDATA[--[[
@@ -25123,12 +25621,14 @@ return RevealController
 	SettingsController.Get(key)            SettingsController.Set(key, value)
 	SettingsController.GetPrivacy(key)     SettingsController.SetPrivacy(key, value)
 	SettingsController.Changed:Connect(fn(key, value))
-	CameraSensitivity is read by the game's own camera systems (Life Reveal
-	cinematics, house viewer). Roblox doesn't let games change the default
-	camera's mouse sensitivity.
+	CameraSensitivity scales how far the camera turns for each mouse movement
+	(UserInputService.MouseDeltaSensitivity) when exploring Lifeville.
+	Roblox keeps touch and gamepad camera speed in its own settings menu, so
+	the slider is only shown on devices with a mouse.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
@@ -25151,6 +25651,9 @@ local privacy = table.clone(DataTemplate.DefaultPrivacy)
 local pendingSettings, pendingPrivacy = {}, {}
 local saveScheduled = false
 local loadedFromServer = false
+-- What the player changed before their saved settings arrived (slow join):
+-- those choices win over the saved copy instead of being reset by it.
+local changedEarly: { [string]: boolean } = {}
 local scaleToken = 0
 
 local function apply(key: string)
@@ -25168,7 +25671,9 @@ local function apply(key: string)
 	elseif key == "Graphics" then
 		GraphicsController.Apply(settings.Graphics)
 	elseif key == "ReduceAnimations" then
-		Anim.Reduced = settings.ReduceAnimations
+		Anim.SetReduced(settings.ReduceAnimations == true)
+	elseif key == "CameraSensitivity" then
+		UserInputService.MouseDeltaSensitivity = math.clamp(tonumber(settings.CameraSensitivity) or 1, 0.2, 2)
 	end
 end
 
@@ -25222,6 +25727,9 @@ function SettingsController.Set(key: string, value: any)
 	end
 	settings[key] = value
 	pendingSettings[key] = value
+	if not loadedFromServer then
+		changedEarly[key] = true
+	end
 	apply(key)
 	SettingsController.Changed:Fire(key, value)
 	scheduleSave()
@@ -25237,6 +25745,9 @@ function SettingsController.SetPrivacy(key: string, value: string)
 	end
 	privacy[key] = value
 	pendingPrivacy[key] = value
+	if not loadedFromServer then
+		changedEarly["Privacy." .. key] = true
+	end
 	SettingsController.Changed:Fire("Privacy." .. key, value)
 	scheduleSave()
 end
@@ -25253,12 +25764,12 @@ function SettingsController.Start()
 		end
 		loadedFromServer = true
 		for key, value in pairs(data.Settings or {}) do
-			if settings[key] ~= nil then
+			if settings[key] ~= nil and not changedEarly[key] then
 				settings[key] = value
 			end
 		end
 		for key, value in pairs(data.Privacy or {}) do
-			if privacy[key] ~= nil then
+			if privacy[key] ~= nil and not changedEarly["Privacy." .. key] then
 				privacy[key] = value
 			end
 		end
@@ -25271,7 +25782,7 @@ return SettingsController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="142">
+          <Item class="ModuleScript" referent="143">
             <Properties>
               <string name="Name">SettingsMenu</string>
               <string name="Source"><![CDATA[--[[
@@ -25279,6 +25790,8 @@ return SettingsController
 	The Settings screen. Every control applies immediately and saves
 	automatically (see SettingsController). Works with mouse, touch and gamepad.
 ]]
+
+local UserInputService = game:GetService("UserInputService")
 
 local UILib = script.Parent.Parent:WaitForChild("UILib")
 local Theme = require(UILib.Theme)
@@ -25336,7 +25849,7 @@ local function render()
 	end })
 
 	section(column, "🖥️  DISPLAY", nextOrder())
-	Components.Selector({ Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Graphics", Options = { "Auto", "Low", "High" }, Labels = { "Auto", "Low (faster)", "High" }, Value = SettingsController.Get("Graphics"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.Set("Graphics", v)
 	end })
 	Components.Slider({
@@ -25355,22 +25868,25 @@ local function render()
 		SettingsController.Set("ReduceAnimations", v)
 	end })
 
-	section(column, "🎮  CONTROLS", nextOrder())
-	Components.Slider({
-		Label = "Camera sensitivity",
-		Min = 0.2,
-		Max = 2,
-		Step = 0.1,
-		Value = SettingsController.Get("CameraSensitivity"),
-		Format = function(v)
-			return ("%.1fx"):format(v)
-		end,
-		LayoutOrder = nextOrder(),
-		Parent = column,
-		OnChanged = function(v)
-			SettingsController.Set("CameraSensitivity", v)
-		end,
-	})
+	-- Mouse camera speed (touch and gamepad camera speed live in Roblox's own menu).
+	if UserInputService.MouseEnabled then
+		section(column, "🎮  CONTROLS", nextOrder())
+		Components.Slider({
+			Label = "Camera sensitivity (mouse)",
+			Min = 0.2,
+			Max = 2,
+			Step = 0.1,
+			Value = SettingsController.Get("CameraSensitivity"),
+			Format = function(v)
+				return ("%.1fx"):format(v)
+			end,
+			LayoutOrder = nextOrder(),
+			Parent = column,
+			OnChanged = function(v)
+				SettingsController.Set("CameraSensitivity", v)
+			end,
+		})
+	end
 
 	section(column, "🔔  NOTIFICATIONS", nextOrder())
 	Components.Toggle({ Label = "Show notifications", Value = SettingsController.Get("Notifications"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
@@ -25383,7 +25899,7 @@ local function render()
 		{ Key = "ShareReveals", Label = "My Life Reveals" },
 		{ Key = "ShareHistory", Label = "My past lives" },
 	}) do
-		Components.Selector({ Label = entry.Label, Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy(entry.Key), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+		Components.Selector({ Width = width, Label = entry.Label, Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy(entry.Key), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 			SettingsController.SetPrivacy(entry.Key, v)
 		end })
 	end
@@ -25399,7 +25915,7 @@ local function render()
 	})
 
 	section(column, "🤝  WHO CAN SEND ME REQUESTS", nextOrder())
-	Components.Selector({ Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
+	Components.Selector({ Width = width, Label = "Trade requests and circle invites", Options = SHARE_OPTIONS, Labels = SHARE_LABELS, Value = SettingsController.GetPrivacy("Requests"), LayoutOrder = nextOrder(), Parent = column, OnChanged = function(v)
 		SettingsController.SetPrivacy("Requests", v)
 	end })
 
@@ -25448,7 +25964,7 @@ return SettingsMenu
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="143">
+          <Item class="ModuleScript" referent="144">
             <Properties>
               <string name="Name">ShopController</string>
               <string name="Source"><![CDATA[--[[
@@ -25764,6 +26280,14 @@ function renderGrid()
 	end
 end
 
+local function hasStoreItems(): boolean
+	return storeInfo ~= nil and (#storeInfo.Products > 0 or #storeInfo.Passes > 0)
+end
+
+local function getCoinsButton(parent: Instance)
+	return Components.Button({ Name = "GetCoins", Text = "Get Coins", Icon = "🪙", Style = "Accent", Size = UDim2.fromOffset(188, 50), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), TextSize = 18, Parent = parent, OnClick = openCoins })
+end
+
 local function render()
 	Create.Clear(frame, true)
 	local header = Layout.Header(frame, "Shop", function()
@@ -25781,7 +26305,7 @@ local function render()
 
 	-- Search + get coins
 	local top = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(width, 50), LayoutOrder = 1, Parent = column })
-	local hasStore = storeInfo ~= nil and (#storeInfo.Products > 0 or #storeInfo.Passes > 0)
+	local hasStore = hasStoreItems()
 	local search = Create("TextBox", {
 		Name = "ShopSearch",
 		Text = query,
@@ -25803,7 +26327,7 @@ local function render()
 		end
 	end)
 	if hasStore then
-		Components.Button({ Name = "GetCoins", Text = "Get Coins", Icon = "🪙", Style = "Accent", Size = UDim2.fromOffset(188, 50), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), TextSize = 18, Parent = top, OnClick = openCoins })
+		getCoinsButton(top)
 	end
 
 	-- Category tabs
@@ -25822,7 +26346,7 @@ local function render()
 			Text = c.Name,
 			Icon = c.Icon,
 			Style = if selected then "Primary" else "Secondary",
-			Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 160, 44),
+			Size = UDim2.fromOffset(if UIController.IsNarrow() then 150 else 160, Theme.TouchTarget),
 			TextSize = 16,
 			LayoutOrder = i,
 			Parent = tabs,
@@ -25852,8 +26376,12 @@ function ShopController.Init()
 			local ok, info = Net.Invoke("GetStoreInfo")
 			if ok then
 				storeInfo = info
-				if UIController.Current() == "Shop" then
-					render()
+				-- All the reply adds is the Get Coins button: put it in place, so
+				-- a search being typed (and a phone's keyboard) isn't disturbed.
+				local search = UIController.Current() == "Shop" and frame:FindFirstChild("ShopSearch", true)
+				if search and hasStoreItems() and not search.Parent:FindFirstChild("GetCoins") then
+					search.Size = UDim2.new(1, -200, 1, 0)
+					getCoinsButton(search.Parent)
 				end
 			end
 		end)
@@ -25884,7 +26412,7 @@ return ShopController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="144">
+          <Item class="ModuleScript" referent="145">
             <Properties>
               <string name="Name">ShowcaseController</string>
               <string name="Source"><![CDATA[--[[
@@ -25915,6 +26443,7 @@ ShowcaseController.Hours = { Lonely = 19.2, Difficult = 17.4, Fame = 20.5, Conte
 ShowcaseController.DefaultHour = 13.5
 
 local saved = nil
+local glide: Tween? = nil -- the camera move in progress
 local shot = nil
 
 local function vector(t): Vector3
@@ -25954,10 +26483,17 @@ function ShowcaseController.Glide(duration: number)
 	if not shot or not camera then
 		return
 	end
-	Anim.Tween(camera, { CFrame = CFrame.lookAt(vector(shot.To), vector(shot.Focus)) }, duration, Enum.EasingStyle.Sine)
+	if glide then
+		glide:Cancel()
+	end
+	glide = Anim.Tween(camera, { CFrame = CFrame.lookAt(vector(shot.To), vector(shot.Focus)) }, duration, Enum.EasingStyle.Sine)
 end
 
 function ShowcaseController.End()
+	if glide then
+		glide:Cancel() -- a skipped reveal mustn't keep moving the camera after it's handed back
+		glide = nil
+	end
 	if not saved then
 		return
 	end
@@ -25982,7 +26518,7 @@ return ShowcaseController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="145">
+          <Item class="ModuleScript" referent="146">
             <Properties>
               <string name="Name">StyleController</string>
               <string name="Source"><![CDATA[--[[
@@ -26057,7 +26593,7 @@ return StyleController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="146">
+          <Item class="ModuleScript" referent="147">
             <Properties>
               <string name="Name">TradeController</string>
               <string name="Source"><![CDATA[--[[
@@ -26145,21 +26681,43 @@ local function myOffer(): { string }
 	return ids
 end
 
+--[[
+	Quick taps build on each other: each toggle changes the offer we're
+	asking for (not the last one the server confirmed), and only one
+	TradeSetOffer is on its way at a time, followed by the newest wish.
+]]
+local wanted: { string }? = nil -- the offer being asked for while a request is out
+local sending = false
+
 local function toggle(itemId: string)
 	if not state then
 		return
 	end
-	local ids = myOffer()
+	local ids = table.clone(wanted or myOffer())
 	local index = table.find(ids, itemId)
 	if index then
 		table.remove(ids, index)
 	else
 		table.insert(ids, itemId)
 	end
-	local ok, result = Net.Invoke("TradeSetOffer", state.SessionId, ids)
-	if not ok then
-		NotificationController.Notify({ Title = "🔄 Trade", Text = errorText(result), Kind = "Warning" })
+	wanted = ids
+	if sending then
+		return -- the request on its way is followed by this one
 	end
+	sending = true
+	while wanted and state do
+		local asking = wanted
+		local ok, result = Net.Invoke("TradeSetOffer", state.SessionId, asking)
+		if wanted == asking then
+			wanted = nil
+		end
+		if not ok then
+			wanted = nil
+			NotificationController.Notify({ Title = "🔄 Trade", Text = errorText(result), Kind = "Warning" })
+		end
+	end
+	wanted = nil
+	sending = false
 end
 
 local function itemChips(parent, items, order: number, empty: string)
@@ -26245,7 +26803,9 @@ local function openWindow()
 		render()
 		return
 	end
-	handle = UIController.OpenPanel({ Name = "TradeModal", Title = "🔄  Trade with " .. state.With.Name, Width = 800, Height = 660, OnClose = function()
+	-- Protected: a group decision arriving mid-trade waits instead of
+	-- replacing this panel (closing it would cancel the trade).
+	handle = UIController.OpenPanel({ Name = "TradeModal", Title = "🔄  Trade with " .. state.With.Name, Width = 800, Height = 660, Protected = true, OnClose = function()
 		if not closingFromServer and state then
 			Net.Invoke("TradeCancel", state.SessionId)
 		end
@@ -26311,7 +26871,7 @@ return TradeController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="147">
+          <Item class="ModuleScript" referent="148">
             <Properties>
               <string name="Name">TrafficController</string>
               <string name="Source"><![CDATA[--[[
@@ -26458,7 +27018,7 @@ return TrafficController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="148">
+          <Item class="ModuleScript" referent="149">
             <Properties>
               <string name="Name">TutorialController</string>
               <string name="Source"><![CDATA[--[[
@@ -26476,6 +27036,7 @@ return TrafficController
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
@@ -26549,6 +27110,29 @@ function TutorialController.Skip()
 	task.spawn(Net.Invoke, "TutorialStep", "Done")
 end
 
+--[[
+	Exploring on a touch screen, Roblox's own controls are on screen: the
+	thumbstick takes the left 40% of the screen below its top third (the
+	bottom 40% in portrait) and the jump button sits in the bottom-right
+	corner (70 px, 95 px from the right, on screens up to 500 px; 120 px,
+	170 px from the right, on bigger ones). The tip goes at the top, under
+	the explore bar (`top`), in the gap between them.
+]]
+local function touchExplorePlacement(width: number, top: number): (Vector2, UDim2, number)
+	local virtual = UIController.GetVirtualSize()
+	if virtual.X <= virtual.Y then
+		return Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, top), width -- portrait: the controls are all at the bottom
+	end
+	local _, pixels = UIController.GetSafeArea()
+	local scale = UIController.GetScale()
+	local small = pixels == nil or math.min(pixels.X, pixels.Y) <= 500
+	local left = math.ceil(virtual.X * 0.4) + 8
+	local right = virtual.X - (if small then 95 else 170) / scale - 8
+	local w = math.clamp(math.floor(right - left), 340, width) -- 340 keeps both buttons on one row
+	local x = if right - left >= w then left + (right - left - w) / 2 else math.max(12, right - w)
+	return Vector2.new(0, 0), UDim2.fromOffset(math.floor(x), top), w
+end
+
 -- Shows tip `step` if it's the next one and the tutorial is on.
 function TutorialController.Show(step: number)
 	if not TutorialController.Active() or showing == step then
@@ -26562,11 +27146,16 @@ function TutorialController.Show(step: number)
 	local def = TutorialController.Steps[step]
 	local narrow = UIController.IsNarrow()
 	local width = math.min(460, UIController.GetVirtualSize().X - 24)
+	local anchor = Vector2.new(0.5, 1)
+	local position = if narrow then UDim2.new(0.5, 0, 1, -150) else UDim2.new(0.5, 0, 1, -24)
+	if UserInputService.TouchEnabled and UIController.Current() == "Explore" then
+		anchor, position, width = touchExplorePlacement(width, if narrow then 132 else 86)
+	end
 	local card = Create("CanvasGroup", {
 		Name = "TutorialTip",
 		BackgroundColor3 = Theme.Color.SurfaceHigher,
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = if narrow then UDim2.new(0.5, 0, 1, -150) else UDim2.new(0.5, 0, 1, -24),
+		AnchorPoint = anchor,
+		Position = position,
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		ZIndex = 35,
@@ -26575,13 +27164,13 @@ function TutorialController.Show(step: number)
 	Create.List(Enum.FillDirection.Vertical, 8).Parent = card
 	Create.Label({ Name = "Title", Text = def.Title, FontFace = Theme.Font.Heavy, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 1, Parent = card })
 	Create.Label({ Name = "Text", Text = def.Text, TextSize = Theme.TextSize.Small, TextColor3 = Theme.Color.TextDim, AutomaticSize = Enum.AutomaticSize.Y, Size = UDim2.fromScale(1, 0), LayoutOrder = 2, Parent = card })
-	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 3, Parent = card })
+	local row = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, Theme.TouchTarget), LayoutOrder = 3, Parent = card })
 	Create.List(Enum.FillDirection.Horizontal, 8).Parent = row
-	Components.Button({ Name = "GotIt", Text = "Got it", Style = "Primary", Size = UDim2.fromOffset(140, 42), TextSize = 17, LayoutOrder = 1, Parent = row, OnClick = function()
+	Components.Button({ Name = "GotIt", Text = "Got it", Style = "Primary", Size = UDim2.fromOffset(140, Theme.TouchTarget), TextSize = 17, LayoutOrder = 1, Parent = row, OnClick = function()
 		hide()
 		done(step)
 	end })
-	Components.Button({ Name = "SkipTutorial", Text = "Skip tutorial", Style = "Ghost", Size = UDim2.fromOffset(160, 42), TextSize = 16, LayoutOrder = 2, Parent = row, OnClick = TutorialController.Skip })
+	Components.Button({ Name = "SkipTutorial", Text = "Skip tutorial", Style = "Ghost", Size = UDim2.fromOffset(160, Theme.TouchTarget), TextSize = 16, LayoutOrder = 2, Parent = row, OnClick = TutorialController.Skip })
 	Create.Label({ Name = "Count", Text = ("Tip %d of %d"):format(step, #TutorialController.Steps), TextSize = Theme.TextSize.Tiny, TextColor3 = Theme.Color.TextFaint, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 4, Parent = card })
 	Anim.Fade(card, true, 0.25)
 	bubble = card
@@ -26590,13 +27179,29 @@ function TutorialController.Show(step: number)
 	return true
 end
 
+-- Help → Replay the tutorial. The first tip waits until the saved progress
+-- really has been reset (a slow reply used to leave it hidden).
+local restartToken = 0
 function TutorialController.Restart()
 	localStep = 0
 	localDone = false
-	task.spawn(Net.Invoke, "TutorialStep", "Reset")
+	hide()
+	restartToken += 1
+	local token = restartToken
 	UIController.Show("Menu")
-	task.delay(0.5, function()
-		TutorialController.Show(1)
+	task.spawn(function()
+		Net.Invoke("TutorialStep", "Reset")
+		local deadline = os.clock() + 5
+		while os.clock() < deadline do
+			local t = tutorial()
+			if not t.Completed and (t.Step or 0) == 0 then
+				break
+			end
+			task.wait(0.1)
+		end
+		if token == restartToken then
+			TutorialController.Show(1)
+		end
 	end)
 end
 
@@ -26663,7 +27268,7 @@ return TutorialController
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="149">
+          <Item class="ModuleScript" referent="150">
             <Properties>
               <string name="Name">UIController</string>
               <string name="Source"><![CDATA[--[[
@@ -26681,6 +27286,9 @@ return TutorialController
 	  UIController.Show("Menu", ...)      -- fades the old screen out, new one in
 	  UIController.Back()                 -- previous screen (gamepad B does this)
 	  UIController.Confirm({ Title, Text, ConfirmText, CancelText, Danger }) -> boolean (yields)
+	Gamepad selection:
+	  UIController.Focus(control)                     -- select it (or return to it after an open panel)
+	  UIController.PushFocusRegion(root, default?) -> release()  -- a panel/reveal owns the selection
 	Layout:
 	  UIController.GetVirtualSize() -> Vector2,  UIController.IsNarrow() -> boolean
 	  UIController.LayoutChanged:Connect(fn(virtualSize, isNarrow))
@@ -26738,8 +27346,17 @@ local function computeLayout()
 	else
 		design = Theme.DesignLandscape
 	end
-	local scale = math.min(absolute.X / design.X, absolute.Y / design.Y) * userScale
-	scale = math.clamp(scale, 0.4, 3)
+	local fit = math.min(absolute.X / design.X, absolute.Y / design.Y)
+	if UserInputService.TouchEnabled then
+		-- Phones: a smaller virtual screen rather than buttons too small to tap.
+		fit = math.max(fit, Theme.TouchMinScale)
+	end
+	local scale = math.clamp(fit * userScale, 0.4, 3)
+	if scale > fit then
+		-- Enlarging is limited by the screen's width (a small phone stays at
+		-- least Theme.MinVirtualWidth wide), but never below the normal size.
+		scale = math.max(fit, math.min(scale, absolute.X / Theme.MinVirtualWidth))
+	end
 	currentScale = scale
 	virtualSize = Vector2.new(math.floor(absolute.X / scale), math.floor(absolute.Y / scale))
 	narrow = virtualSize.X < Theme.NarrowWidth
@@ -26759,6 +27376,15 @@ end
 -- The UIScale currently applied to virtual-pixel layouts.
 function UIController.GetScale(): number
 	return currentScale
+end
+
+-- The part of the screen clear of the notch and Roblox's own buttons, in
+-- screen pixels (what CYL_Main fills): position, size.
+function UIController.GetSafeArea(): (Vector2?, Vector2?)
+	if not mainGui then
+		return nil, nil
+	end
+	return mainGui.AbsolutePosition, mainGui.AbsoluteSize
 end
 
 function UIController.IsNarrow(): boolean
@@ -26785,10 +27411,279 @@ function UIController.UsingGamepad(): boolean
 	return UserInputService.GamepadEnabled and (last.Name:find("Gamepad") ~= nil)
 end
 
--- Moves gamepad selection to `target` when a gamepad is in use.
-function UIController.Focus(target: GuiObject?)
-	if target and UIController.UsingGamepad() then
+-- ===== Gamepad selection =====
+--[[
+	With a gamepad, GuiService.SelectedObject is what A presses. Roblox can
+	leave it on a control that has been hidden or destroyed, so the game
+	keeps it somewhere sensible itself:
+	  * Focus regions (a panel, a question, a Life Reveal) own the selection
+	    while they're open and hand it back when they close. Focus() never
+	    selects anything underneath one; it becomes where the selection
+	    returns to instead.
+	  * A screen that opens focuses its DefaultFocus, or its first control.
+	  * When the selected control is rebuilt or hidden, the selection moves
+	    to the control with the same name where it was, or the nearest one.
+	Exploring with nothing selected is left alone: the thumbstick walks.
+]]
+local focusRegions = {} -- stack of { Root, Default, Return }; the top one owns the selection
+local remembered = nil -- where the last good selection was: { Object, Names, Indexes, Ancestors }
+
+-- Selectable, and on screen: every GuiObject on the way up Visible, in an enabled ScreenGui.
+local function shownNow(obj: Instance?): boolean
+	local node = obj
+	while node do
+		if node:IsA("GuiObject") then
+			if (node :: GuiObject).Visible == false then
+				return false
+			end
+		elseif node:IsA("LayerCollector") then
+			return (node :: ScreenGui).Enabled ~= false and node.Parent ~= nil
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function canSelect(obj: Instance): boolean
+	if obj:IsA("GuiButton") then
+		return (obj :: GuiButton).Selectable ~= false
+	end
+	return obj:IsA("GuiObject") and (obj :: GuiObject).Selectable == true
+end
+
+local function inside(obj: Instance, roots): boolean
+	for _, r in ipairs(roots) do
+		if obj == r or obj:IsDescendantOf(r) then
+			return true
+		end
+	end
+	return false
+end
+
+-- The first control in reading order (lists in LayoutOrder), passing over
+-- Back / Close / disabled buttons and text boxes unless there's nothing else.
+local function firstControl(container: Instance): GuiObject?
+	local fallback = nil
+	local function visit(node: Instance): GuiObject?
+		local children = node:GetChildren()
+		if node:FindFirstChildOfClass("UIListLayout") or node:FindFirstChildOfClass("UIGridLayout") then
+			local index = {}
+			for i, child in ipairs(children) do
+				index[child] = i
+			end
+			table.sort(children, function(a, b)
+				local la = if a:IsA("GuiObject") then (a :: GuiObject).LayoutOrder or 0 else 0
+				local lb = if b:IsA("GuiObject") then (b :: GuiObject).LayoutOrder or 0 else 0
+				if la ~= lb then
+					return la < lb
+				end
+				return index[a] < index[b]
+			end)
+		end
+		for _, child in ipairs(children) do
+			if child:IsA("GuiObject") and (child :: GuiObject).Visible ~= false then
+				if canSelect(child) then
+					if child.Name == "Back" or child.Name == "Close" or child:GetAttribute("Disabled") or not child:IsA("GuiButton") then
+						fallback = fallback or child
+					else
+						return child :: GuiObject
+					end
+				end
+				local found = visit(child)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+	return visit(container) or fallback
+end
+
+-- What owns the selection now: the top focus region, or the screen (plus
+-- the overlay's tips and prompt cards).
+local function activeRoots()
+	local top = focusRegions[#focusRegions]
+	if top then
+		return { top.Root }, top
+	end
+	local screen = current and screens[current]
+	return if screen then { screen.Frame, overlay } else { overlay }, nil
+end
+
+local function remember(obj: Instance, roots)
+	if remembered and remembered.Object == obj then
+		return
+	end
+	local names, indexes, ancestors = {}, {}, {}
+	local node = obj
+	while node and node.Parent do
+		local parent = node.Parent
+		local nth = 0
+		for _, sibling in ipairs(parent:GetChildren()) do
+			if sibling.Name == node.Name then
+				nth += 1
+			end
+			if sibling == node then
+				break
+			end
+		end
+		table.insert(names, node.Name)
+		table.insert(indexes, nth)
+		table.insert(ancestors, parent)
+		if table.find(roots, parent) then
+			break
+		end
+		node = parent
+	end
+	remembered = { Object = obj, Names = names, Indexes = indexes, Ancestors = ancestors }
+end
+
+local function nthChild(parent: Instance, name: string, nth: number): Instance?
+	local count, last = 0, nil
+	for _, child in ipairs(parent:GetChildren()) do
+		if child.Name == name then
+			count += 1
+			last = child
+			if count == nth then
+				return child
+			end
+		end
+	end
+	return last
+end
+
+-- After the selected control was rebuilt or hidden: the same control where
+-- it was, or the nearest one in what's left of its container.
+local function replacement(roots): GuiObject?
+	local memo = remembered
+	if not memo then
+		return nil
+	end
+	for i, ancestor in ipairs(memo.Ancestors) do
+		if shownNow(ancestor) and inside(ancestor, roots) then
+			local node: Instance? = ancestor
+			for j = i, 1, -1 do
+				node = node and nthChild(node, memo.Names[j], memo.Indexes[j])
+			end
+			if node and node:IsA("GuiObject") and shownNow(node) and canSelect(node) then
+				return node :: GuiObject
+			end
+			if not table.find(roots, ancestor) then
+				local nearest = firstControl(ancestor)
+				if nearest then
+					return nearest
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function defaultFor(region): GuiObject?
+	if region then
+		local target = region.Default and region.Default()
+		if target and shownNow(target) then
+			return target
+		end
+		return firstControl(region.Root)
+	end
+	local screen = current and screens[current]
+	if not screen then
+		return nil
+	end
+	local target = screen.DefaultFocus and screen.DefaultFocus()
+	if target and shownNow(target) and target:IsDescendantOf(screen.Frame) then
+		return target
+	end
+	return firstControl(screen.Frame)
+end
+
+-- Puts the selection right if it's gone, hidden or under a region.
+local function keepSelection()
+	if not UIController.UsingGamepad() then
+		return
+	end
+	local roots, region = activeRoots()
+	local selected = GuiService.SelectedObject
+	if selected and shownNow(selected) and inside(selected, roots) then
+		remember(selected, roots)
+		return
+	end
+	local target = replacement(roots)
+	if not target and not (region == nil and current == "Explore") then
+		target = defaultFor(region)
+	end
+	if target ~= selected then
 		GuiService.SelectedObject = target
+		if target then
+			remember(target, roots)
+		end
+	end
+end
+UIController._keepSelection = keepSelection -- tests run it without waiting for the timer
+
+-- Moves gamepad selection to `target` when a gamepad is in use. Under an
+-- open region (a panel over the screen), it's where the selection goes back
+-- to when the region closes.
+function UIController.Focus(target: GuiObject?)
+	if not target or not UIController.UsingGamepad() then
+		return
+	end
+	local roots = activeRoots()
+	if inside(target, roots) then
+		GuiService.SelectedObject = target
+		remember(target, roots)
+		return
+	end
+	for level = #focusRegions, 1, -1 do
+		local below = focusRegions[level - 1]
+		local belowRoots = if below then { below.Root } else nil
+		if not belowRoots then
+			local screen = current and screens[current]
+			belowRoots = if screen then { screen.Frame, overlay } else { overlay }
+		end
+		if inside(target, belowRoots) then
+			focusRegions[level].Return = target
+			return
+		end
+	end
+end
+
+--[[
+	Gives `root` the gamepad selection until the returned function is
+	called (focusing `default()` or its first control), then hands it back
+	to what was selected before, if that's still there.
+]]
+function UIController.PushFocusRegion(regionRoot: Instance, default: (() -> GuiObject?)?): () -> ()
+	local region = { Root = regionRoot, Default = default, Return = GuiService.SelectedObject }
+	table.insert(focusRegions, region)
+	if UIController.UsingGamepad() then
+		GuiService.SelectedObject = defaultFor(region)
+	end
+	return function()
+		local level = table.find(focusRegions, region)
+		if not level then
+			return
+		end
+		table.remove(focusRegions, level)
+		local above = focusRegions[level]
+		if above then
+			above.Return = region.Return -- closed from under another region: that one returns here instead
+			return
+		end
+		if not UIController.UsingGamepad() then
+			return
+		end
+		local back = region.Return
+		local roots = activeRoots()
+		if back and shownNow(back) and inside(back, roots) then
+			GuiService.SelectedObject = back
+		elseif back == nil and #focusRegions == 0 and current == "Explore" then
+			GuiService.SelectedObject = nil -- exploring before it opened: walk again
+		else
+			GuiService.SelectedObject = defaultFor(focusRegions[#focusRegions])
+		end
 	end
 end
 
@@ -26857,9 +27752,17 @@ function UIController.Show(name: string, ...)
 	if screen.OnOpen then
 		task.spawn(screen.OnOpen, ...)
 	end
+	if focusRegions[1] then
+		focusRegions[1].Return = nil -- the old screen's control isn't coming back
+	end
 	task.defer(function()
-		if current == name and screen.DefaultFocus then
-			UIController.Focus(screen.DefaultFocus())
+		-- Unless the screen focused something itself, its default (or first) control.
+		if current ~= name or #focusRegions > 0 or not UIController.UsingGamepad() then
+			return
+		end
+		local selected = GuiService.SelectedObject
+		if not (selected and shownNow(selected) and selected:IsDescendantOf(screen.Frame)) then
+			GuiService.SelectedObject = if name == "Explore" then nil else defaultFor(nil)
 		end
 	end)
 	UIController.ScreenChanged:Fire(name)
@@ -26896,7 +27799,6 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	end
 	modalOpen = true
 	local result = nil
-	local previousSelection = GuiService.SelectedObject
 
 	local dim = Create("CanvasGroup", {
 		Name = "ConfirmModal",
@@ -26906,6 +27808,13 @@ function UIController.Confirm(options: { [string]: any }): boolean
 		ZIndex = 50,
 		Parent = overlay,
 	})
+	-- Taps outside the dialog never reach the screen behind it; they cancel.
+	local blocker = Create("TextButton", { Name = "Blocker", Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Selectable = false, Size = UDim2.fromScale(1, 1), Parent = dim })
+	blocker.Activated:Connect(function()
+		if result == nil then
+			result = false
+		end
+	end)
 	local width = math.min(520, virtualSize.X - 40)
 	local panel = Components.Panel({
 		Size = UDim2.fromOffset(width, 0),
@@ -26916,6 +27825,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 		Padding = 24,
 		Parent = dim,
 	})
+	panel.Active = true -- a tap on the dialog itself isn't a tap outside it
 	Create.List(Enum.FillDirection.Vertical, 14, Enum.HorizontalAlignment.Center).Parent = panel
 	Create.Label({
 		Text = options.Title or "Are you sure?",
@@ -26959,7 +27869,9 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	})
 	Anim.Fade(dim, true, 0.2)
 	Anim.Pop(panel, 0.9)
-	UIController.Focus(cancel)
+	local releaseFocus = UIController.PushFocusRegion(dim, function()
+		return cancel
+	end)
 	UIController._modalCancel = function()
 		result = false
 	end
@@ -26973,9 +27885,7 @@ function UIController.Confirm(options: { [string]: any }): boolean
 	task.delay(0.3, function()
 		dim:Destroy()
 	end)
-	if previousSelection and previousSelection.Parent then
-		UIController.Focus(previousSelection)
-	end
+	releaseFocus() -- back to what was selected before the question
 	return result
 end
 
@@ -26988,13 +27898,37 @@ end
 	Only one is open at a time. Returns a handle:
 	  { Root, Panel, Scroll, Close(), IsOpen() }
 	Closes on ✕, on tapping outside, and on gamepad B.
+	Options.Protected marks a panel the game mustn't replace by itself (a
+	live trade): panels the game opens on its own go through
+	OpenPanelWhenFree and wait until it closes.
 ]]
 local currentPanel = nil
+local waitingForPanel = {} -- openers queued while panels were held
+local panelHolds = {} -- reason -> true while game-opened panels must wait (a playing reveal)
+
+local function panelsHeld(): boolean
+	return (currentPanel ~= nil and currentPanel.Protected) or next(panelHolds) ~= nil
+end
+
+-- Runs the queued openers once nothing holds them (each re-checks).
+local function releaseWaiting()
+	if #waitingForPanel == 0 or panelsHeld() then
+		return
+	end
+	local queued = waitingForPanel
+	waitingForPanel = {}
+	task.defer(function()
+		for _, open in ipairs(queued) do
+			UIController.OpenPanelWhenFree(open)
+		end
+	end)
+end
 function UIController.ClosePanel()
 	if currentPanel then
 		local handle = currentPanel
 		currentPanel = nil
 		ContextActionService:UnbindAction("CYL_ClosePanel")
+		handle.ReleaseFocus() -- back to what opened it
 		Anim.Fade(handle.Root, false, 0.15)
 		task.delay(0.25, function()
 			handle.Root:Destroy()
@@ -27002,17 +27936,44 @@ function UIController.ClosePanel()
 		if handle.OnClose then
 			task.spawn(handle.OnClose)
 		end
+		if handle.Protected then
+			releaseWaiting()
+		end
+	end
+end
+
+--[[
+	For panels the game opens by itself (a group decision, its result):
+	runs `open` now or, while the player is in a protected panel or a hold
+	is on (a Life Reveal is playing), once that's over. `open` should check
+	it's still wanted. Returns true if it ran now.
+]]
+function UIController.OpenPanelWhenFree(open: () -> ()): boolean
+	if panelsHeld() then
+		table.insert(waitingForPanel, open)
+		return false
+	end
+	open()
+	return true
+end
+
+-- Holds back game-opened panels while `held` (e.g. "Reveal" while one plays).
+function UIController.HoldPanels(reason: string, held: boolean)
+	panelHolds[reason] = if held then true else nil
+	if not held then
+		releaseWaiting()
 	end
 end
 
 function UIController.OpenPanel(options: { [string]: any })
 	UIController.ClosePanel()
 	local modalRoot = Create("CanvasGroup", { Name = options.Name or "PanelModal", BackgroundColor3 = Theme.Color.Black, BackgroundTransparency = 0.35, Size = UDim2.fromScale(1, 1), ZIndex = 30, Parent = overlay })
-	local closer = Create("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Selectable = false, Parent = modalRoot })
+	local closer = Create("TextButton", { Name = "Closer", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Selectable = false, Parent = modalRoot })
 	closer.Activated:Connect(UIController.ClosePanel)
 	local width = math.min(options.Width or 820, virtualSize.X - 24)
 	local height = math.min(options.Height or 660, virtualSize.Y - 24)
 	local panel = Components.Panel({ Name = "Panel", Size = UDim2.fromOffset(width, height), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Padding = 20, Parent = modalRoot })
+	panel.Active = true -- taps on the panel itself don't fall through to the closer
 	Create.Label({ Name = "Title", Text = options.Title or "", FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H2, Size = UDim2.new(1, -60, 0, 36), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false, Parent = panel })
 	local subtitle = Create.Label({ Name = "Subtitle", Text = options.Subtitle or "", TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.Small, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, -60, 0, 22), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false, Parent = panel })
 	local close = Components.Button({ Name = "Close", Text = "✕", Style = "Secondary", Size = UDim2.fromOffset(48, 48), AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Parent = panel, OnClick = UIController.ClosePanel })
@@ -27032,7 +27993,7 @@ function UIController.OpenPanel(options: { [string]: any })
 	Create.List(Enum.FillDirection.Vertical, 12).Parent = scroll
 	Create.Padding(4, 10, 14, 4).Parent = scroll
 
-	local handle = { Root = modalRoot, Panel = panel, Scroll = scroll, Subtitle = subtitle, Close = UIController.ClosePanel, OnClose = options.OnClose }
+	local handle = { Root = modalRoot, Panel = panel, Scroll = scroll, Subtitle = subtitle, Close = UIController.ClosePanel, OnClose = options.OnClose, Protected = options.Protected == true }
 	function handle.IsOpen()
 		return currentPanel == handle
 	end
@@ -27043,10 +28004,17 @@ function UIController.OpenPanel(options: { [string]: any })
 	currentPanel = handle
 	Anim.Fade(modalRoot, true, 0.2)
 	Anim.Pop(panel, 0.94)
-	UIController.Focus(close)
+	handle.ReleaseFocus = UIController.PushFocusRegion(modalRoot, function()
+		return close
+	end)
 	ContextActionService:BindActionAtPriority("CYL_ClosePanel", function(_, state)
 		if state == Enum.UserInputState.Begin then
-			UIController.ClosePanel()
+			if modalOpen and UIController._modalCancel then
+				-- A question asked from the panel ("Buy this?") is on top: B answers it.
+				UIController._modalCancel()
+			else
+				UIController.ClosePanel()
+			end
 		end
 		return Enum.ContextActionResult.Sink
 	end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonB)
@@ -27179,6 +28147,34 @@ function UIController.Init()
 		end
 		return Enum.ContextActionResult.Pass
 	end, false, Enum.KeyCode.ButtonB)
+
+	-- Keeps the gamepad selection on something real (a few property reads
+	-- five times a second, and only while a gamepad is in use). Where the
+	-- player moves it is noted straight away, so a rebuild right after a
+	-- press still finds its way back.
+	local watched, signal = pcall(function()
+		return GuiService:GetPropertyChangedSignal("SelectedObject")
+	end)
+	if watched and signal then
+		signal:Connect(function()
+			local selected = GuiService.SelectedObject
+			local roots = activeRoots()
+			if selected and inside(selected, roots) then
+				remember(selected, roots)
+			end
+		end)
+	end
+	task.spawn(function()
+		local warned = false
+		while true do
+			task.wait(0.2)
+			local ok, err = pcall(keepSelection)
+			if not ok and not warned then
+				warned = true
+				warn("[UI] gamepad selection: " .. tostring(err))
+			end
+		end
+	end)
 end
 
 function UIController.Start() end
@@ -27188,7 +28184,7 @@ return UIController
             </Properties>
           </Item>
         </Item>
-        <Item class="LocalScript" referent="150">
+        <Item class="LocalScript" referent="151">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[--[[
@@ -27245,11 +28241,11 @@ end
 ]]></string>
           </Properties>
         </Item>
-        <Item class="Folder" referent="151">
+        <Item class="Folder" referent="152">
           <Properties>
             <string name="Name">UILib</string>
           </Properties>
-          <Item class="ModuleScript" referent="152">
+          <Item class="ModuleScript" referent="153">
             <Properties>
               <string name="Name">Anim</string>
               <string name="Source"><![CDATA[--[[
@@ -27344,24 +28340,76 @@ end
 
 --[[
 	Repeating back-and-forth tween for ambient motion (skipped when reduced).
-	Returns a stop() function.
+	Returns a stop() function. Loops are remembered so that turning "Reduce
+	animations" on stops the ones already running (the menu backdrop starts
+	before saved settings load) and turning it off starts them again.
 ]]
+local loops = {} -- [loop] = true: { Inst, Props, Time, Tween? }
+
+local function startLoop(loop)
+	loop.Tween = TweenService:Create(loop.Inst, TweenInfo.new(loop.Time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), loop.Props)
+	loop.Tween:Play()
+end
+
+local function stopLoop(loop)
+	if loop.Tween then
+		loop.Tween:Cancel()
+		loop.Tween = nil
+	end
+end
+
+-- Forgets loops whose instance was destroyed (a finished reveal).
+local function prune()
+	for loop in pairs(loops) do
+		if loop.Inst.Parent == nil then
+			loops[loop] = nil
+		end
+	end
+end
+
 function Anim.Loop(inst: Instance, props: { [string]: any }, time: number)
-	if Anim.Reduced then
-		return function() end
+	prune()
+	local loop = { Inst = inst, Props = props, Time = time }
+	loops[loop] = true
+	if not Anim.Reduced then
+		startLoop(loop)
 	end
-	local tween = TweenService:Create(inst, TweenInfo.new(time, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), props)
-	tween:Play()
 	return function()
-		tween:Cancel()
+		loops[loop] = nil
+		stopLoop(loop)
 	end
+end
+
+-- The "Reduce animations" setting.
+function Anim.SetReduced(reduced: boolean)
+	Anim.Reduced = reduced
+	prune()
+	for loop in pairs(loops) do
+		if reduced then
+			stopLoop(loop)
+		elseif not loop.Tween then
+			startLoop(loop)
+		end
+	end
+end
+
+-- How many ambient loops are moving right now (for tests).
+function Anim.ActiveLoops(): number
+	prune()
+	local count = 0
+	for loop in pairs(loops) do
+		if loop.Tween then
+			count += 1
+		end
+	end
+	return count
 end
 
 return Anim
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="153">
+          <Item class="ModuleScript" referent="154">
             <Properties>
               <string name="Name">Avatar</string>
               <string name="Source"><![CDATA[--[[
@@ -27431,7 +28479,7 @@ return Avatar
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="154">
+          <Item class="ModuleScript" referent="155">
             <Properties>
               <string name="Name">Components</string>
               <string name="Source"><![CDATA[--[[
@@ -27630,7 +28678,7 @@ local function settingRow(p, height)
 		LayoutOrder = p.LayoutOrder or 0,
 		Parent = p.Parent,
 	}, { Create.Corner(Theme.RadiusSmall), Create.Padding(10, 16) })
-	Create.Label({
+	local title = Create.Label({
 		Name = "Title",
 		Text = p.Label,
 		Size = UDim2.new(0.5, 0, 0, 28),
@@ -27638,11 +28686,19 @@ local function settingRow(p, height)
 		TextSize = Theme.TextSize.Body,
 		Parent = row,
 	})
-	return row
+	return row, title
+end
+
+-- Title beside a control: centred on the row's height, wrapping onto a second
+-- line rather than running under the control.
+local function besideControl(title: TextLabel, controlWidth: number)
+	title.AnchorPoint = Vector2.new(0, 0.5)
+	title.Position = UDim2.fromScale(0, 0.5)
+	title.Size = UDim2.new(1, -(controlWidth + 12), 1, 0)
 end
 
 local function smallButton(text: string, onClick: () -> ())
-	return Components.Button({ Text = text, Style = "Secondary", Size = UDim2.fromOffset(Theme.TouchTarget, Theme.TouchTarget - 8), TextSize = 22, OnClick = onClick })
+	return Components.Button({ Text = text, Style = "Secondary", Size = UDim2.fromOffset(Theme.TouchTarget, Theme.TouchTarget), TextSize = 22, OnClick = onClick })
 end
 
 -- ===== Slider =====
@@ -27652,7 +28708,7 @@ function Components.Slider(p)
 	local format = p.Format or function(v)
 		return tostring(math.floor(v * 100 + 0.5)) .. "%"
 	end
-	local row = settingRow(p, 96)
+	local row = settingRow(p, 104)
 
 	local valueLabel = Create.Label({
 		Name = "Value",
@@ -27667,7 +28723,7 @@ function Components.Slider(p)
 	local controls = Create("Frame", {
 		Name = "Controls",
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, Theme.TouchTarget - 8),
+		Size = UDim2.new(1, 0, 0, Theme.TouchTarget),
 		Position = UDim2.fromOffset(0, 34),
 		Parent = row,
 	})
@@ -27682,22 +28738,31 @@ function Components.Slider(p)
 	plus.Position = UDim2.fromScale(1, 0)
 	plus.Parent = controls
 
+	-- The touch area is the full control height; the bar drawn in it is thin.
 	local track = Create("TextButton", {
 		Name = "Track",
 		Text = "",
 		AutoButtonColor = false,
 		Selectable = false,
-		BackgroundColor3 = Theme.Color.Background,
-		Size = UDim2.new(1, -(Theme.TouchTarget * 2 + 28), 0, 12),
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -(Theme.TouchTarget * 2 + 28), 0, Theme.TouchTarget),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Parent = controls,
+	})
+	local bar = Create("Frame", {
+		Name = "Bar",
+		BackgroundColor3 = Theme.Color.Background,
+		Size = UDim2.new(1, 0, 0, 12),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		Parent = track,
 	}, { Create.Corner(Theme.RadiusPill) })
 	local fill = Create("Frame", {
 		Name = "Fill",
 		BackgroundColor3 = Theme.Color.White,
 		Size = UDim2.fromScale(0, 1),
-		Parent = track,
+		Parent = bar,
 	}, { Create.Corner(Theme.RadiusPill), Create.Gradient(Theme.Gradient.Primary) })
 	local knob = Create("Frame", {
 		Name = "Knob",
@@ -27733,26 +28798,41 @@ function Components.Slider(p)
 		return value
 	end
 
-	local dragging = false
 	local function fromX(x: number)
 		local alpha = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 		set(min + alpha * (max - min))
 	end
+	-- The mouse or finger is followed only while a drag lasts, so sliders
+	-- don't leave input handlers behind each time a screen is rebuilt.
+	local moveConnection, endConnection = nil, nil
+	local function stopDrag()
+		if moveConnection then
+			moveConnection:Disconnect()
+			moveConnection = nil
+		end
+		if endConnection then
+			endConnection:Disconnect()
+			endConnection = nil
+		end
+	end
 	track.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			fromX(input.Position.X)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
 		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			fromX(input.Position.X)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
+		stopDrag()
+		fromX(input.Position.X)
+		moveConnection = UserInputService.InputChanged:Connect(function(moved)
+			if not track.Parent then
+				stopDrag() -- the screen was rebuilt mid-drag
+			elseif moved.UserInputType == Enum.UserInputType.MouseMovement or moved.UserInputType == Enum.UserInputType.Touch then
+				fromX(moved.Position.X)
+			end
+		end)
+		endConnection = UserInputService.InputEnded:Connect(function(ended)
+			if ended.UserInputType == Enum.UserInputType.MouseButton1 or ended.UserInputType == Enum.UserInputType.Touch then
+				stopDrag()
+			end
+		end)
 	end)
 
 	render()
@@ -27766,17 +28846,27 @@ end
 -- ===== Toggle =====
 function Components.Toggle(p)
 	local value = p.Value == true
-	local row = settingRow(p, 60)
-	local pill = Create("TextButton", {
+	local row, title = settingRow(p, 68)
+	besideControl(title, 80)
+	-- The button is the touch area (finger-sized); the pill drawn in it is smaller.
+	local hit = Create("TextButton", {
 		Name = "Switch",
 		Text = "",
 		AutoButtonColor = false,
 		Selectable = true,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(88, Theme.TouchTarget),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 8, 0.5, 0),
+		Parent = row,
+	})
+	local pill = Create("Frame", {
+		Name = "Pill",
 		Size = UDim2.fromOffset(72, 38),
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
+		Position = UDim2.new(1, -8, 0.5, 0),
 		BackgroundColor3 = Theme.Color.Background,
-		Parent = row,
+		Parent = hit,
 	}, { Create.Corner(Theme.RadiusPill), Create.Stroke() })
 	local knob = Create("Frame", {
 		Name = "Knob",
@@ -27804,19 +28894,19 @@ function Components.Toggle(p)
 			p.OnChanged(value)
 		end
 	end
-	pill.Activated:Connect(function()
+	hit.Activated:Connect(function()
 		if Components.OnClickSound then
 			Components.OnClickSound()
 		end
 		set(not value)
 	end)
-	pill.SelectionGained:Connect(function()
+	hit.SelectionGained:Connect(function()
 		if stroke then
 			stroke.Color = Theme.Color.Gold
 			stroke.Thickness = 3
 		end
 	end)
-	pill.SelectionLost:Connect(function()
+	hit.SelectionLost:Connect(function()
 		if stroke then
 			stroke.Color = Theme.Color.Stroke
 			stroke.Thickness = 1.5
@@ -27833,15 +28923,23 @@ function Components.Selector(p)
 	local options = p.Options
 	local labels = p.Labels or options
 	local index = table.find(options, p.Value) or 1
-	local row = settingRow(p, 60)
+	-- In a narrow column (p.Width), the arrows go under the title instead of beside it.
+	local stacked = p.Width ~= nil and p.Width - 32 < 470
+	local row, title = settingRow(p, if stacked then 104 else 68)
 	local box = Create("Frame", {
 		Name = "Box",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(250, Theme.TouchTarget - 8),
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
+		Size = if stacked then UDim2.new(1, 0, 0, Theme.TouchTarget) else UDim2.fromOffset(250, Theme.TouchTarget),
+		AnchorPoint = if stacked then Vector2.zero else Vector2.new(1, 0.5),
+		Position = if stacked then UDim2.fromOffset(0, 34) else UDim2.fromScale(1, 0.5),
 		Parent = row,
 	})
+	if stacked then
+		title.Size = UDim2.new(1, 0, 0, 28)
+		title.TextTruncate = Enum.TextTruncate.AtEnd
+	else
+		besideControl(title, 250)
+	end
 	local valueLabel = Create.Label({
 		Name = "Value",
 		Size = UDim2.new(1, -(Theme.TouchTarget * 2), 1, 0),
@@ -27983,7 +29081,7 @@ return Components
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="155">
+          <Item class="ModuleScript" referent="156">
             <Properties>
               <string name="Name">Create</string>
               <string name="Source"><![CDATA[--[[
@@ -28099,7 +29197,7 @@ return Create
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="156">
+          <Item class="ModuleScript" referent="157">
             <Properties>
               <string name="Name">Layout</string>
               <string name="Source"><![CDATA[--[[
@@ -28204,7 +29302,7 @@ return Layout
 ]]></string>
             </Properties>
           </Item>
-          <Item class="ModuleScript" referent="157">
+          <Item class="ModuleScript" referent="158">
             <Properties>
               <string name="Name">Theme</string>
               <string name="Source"><![CDATA[--[[
@@ -28289,6 +29387,13 @@ Theme.NarrowWidth = 900 -- below this virtual width, layouts stack vertically
 
 -- Minimum touch target in virtual pixels.
 Theme.TouchTarget = 48
+-- On touch screens the UI is never drawn smaller than this, so a standard
+-- 48-pixel control stays at least 40 points: comfortable for a fingertip
+-- on a phone held either way.
+Theme.TouchMinScale = 0.85
+-- A bigger "UI scale" setting can't squeeze the screen narrower than this
+-- many virtual pixels (the narrowest width every screen is built for).
+Theme.MinVirtualWidth = 400
 
 return Theme
 ]]></string>
@@ -28298,13 +29403,13 @@ return Theme
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="158">
+  <Item class="Workspace" referent="159">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
       <bool name="StreamingEnabled">false</bool>
     </Properties>
-    <Item class="Part" referent="159">
+    <Item class="Part" referent="160">
       <Properties>
         <string name="Name">SeaFloor</string>
         <bool name="Anchored">true</bool>
@@ -28334,7 +29439,7 @@ return Theme
         <token name="TopSurface">0</token>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="160">
+    <Item class="SpawnLocation" referent="161">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

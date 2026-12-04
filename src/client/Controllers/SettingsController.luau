@@ -7,12 +7,14 @@
 	SettingsController.Get(key)            SettingsController.Set(key, value)
 	SettingsController.GetPrivacy(key)     SettingsController.SetPrivacy(key, value)
 	SettingsController.Changed:Connect(fn(key, value))
-	CameraSensitivity is read by the game's own camera systems (Life Reveal
-	cinematics, house viewer). Roblox doesn't let games change the default
-	camera's mouse sensitivity.
+	CameraSensitivity scales how far the camera turns for each mouse movement
+	(UserInputService.MouseDeltaSensitivity) when exploring Lifeville.
+	Roblox keeps touch and gamepad camera speed in its own settings menu, so
+	the slider is only shown on devices with a mouse.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Net = require(Shared.Net)
@@ -35,6 +37,9 @@ local privacy = table.clone(DataTemplate.DefaultPrivacy)
 local pendingSettings, pendingPrivacy = {}, {}
 local saveScheduled = false
 local loadedFromServer = false
+-- What the player changed before their saved settings arrived (slow join):
+-- those choices win over the saved copy instead of being reset by it.
+local changedEarly: { [string]: boolean } = {}
 local scaleToken = 0
 
 local function apply(key: string)
@@ -52,7 +57,9 @@ local function apply(key: string)
 	elseif key == "Graphics" then
 		GraphicsController.Apply(settings.Graphics)
 	elseif key == "ReduceAnimations" then
-		Anim.Reduced = settings.ReduceAnimations
+		Anim.SetReduced(settings.ReduceAnimations == true)
+	elseif key == "CameraSensitivity" then
+		UserInputService.MouseDeltaSensitivity = math.clamp(tonumber(settings.CameraSensitivity) or 1, 0.2, 2)
 	end
 end
 
@@ -106,6 +113,9 @@ function SettingsController.Set(key: string, value: any)
 	end
 	settings[key] = value
 	pendingSettings[key] = value
+	if not loadedFromServer then
+		changedEarly[key] = true
+	end
 	apply(key)
 	SettingsController.Changed:Fire(key, value)
 	scheduleSave()
@@ -121,6 +131,9 @@ function SettingsController.SetPrivacy(key: string, value: string)
 	end
 	privacy[key] = value
 	pendingPrivacy[key] = value
+	if not loadedFromServer then
+		changedEarly["Privacy." .. key] = true
+	end
 	SettingsController.Changed:Fire("Privacy." .. key, value)
 	scheduleSave()
 end
@@ -137,12 +150,12 @@ function SettingsController.Start()
 		end
 		loadedFromServer = true
 		for key, value in pairs(data.Settings or {}) do
-			if settings[key] ~= nil then
+			if settings[key] ~= nil and not changedEarly[key] then
 				settings[key] = value
 			end
 		end
 		for key, value in pairs(data.Privacy or {}) do
-			if privacy[key] ~= nil then
+			if privacy[key] ~= nil and not changedEarly["Privacy." .. key] then
 				privacy[key] = value
 			end
 		end

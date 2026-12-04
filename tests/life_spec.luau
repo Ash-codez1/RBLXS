@@ -536,6 +536,123 @@ return function(H)
 		eq(life.Flags.Retired, true)
 		eq(life.Career.Id, "None")
 		ok(life.PeakSalary >= CR.SalaryAt("Doctor", 2), "peak salary kept for pension")
+		-- A new job after retiring ends the retirement, so the job pays.
+		Consequences.Apply(life, { Career = "Teacher" }, rng)
+		eq(life.Career.Id, "Teacher")
+		eq(life.Flags.Retired, nil, "back at work, not retired")
+	end)
+
+	test("A struggling retired life is never handed a job that can't pay", function()
+		-- Phase 11 bug: the "Offer of a Lifetime" rescue twist gave retired
+		-- lives a business that paid no salary while raising their pension.
+		local Reveal = h.require("ServerScriptService.Server.Lib.Reveal")
+		local Budget = h.require("ReplicatedStorage.Shared.Util.Budget")
+		local twisted = 0
+		for i = 1, 400 do
+			local life = DT.NewLife("Retiree", 1000 + i)
+			life.Age, life.Stage = 61, 6
+			life.Flags.Retired = true
+			life.PeakSalary = 30000
+			for stat in pairs(life.Stats) do
+				life.Stats[stat] = 15
+			end
+			table.insert(life.Reveals, { Stage = 5, Age = 61, Stats = table.clone(life.Stats), Money = 0, Time = 0 })
+			local payload = Reveal.Stage(life, 5, H.Random.new(i))
+			if payload.Twist then
+				twisted += 1
+				ok(payload.Twist.Id ~= "TW_Partnership", "no business offer for a retired life")
+			end
+			if life.Career.Id ~= "None" then
+				eq(life.Flags.Retired, nil, "a life with a job isn't retired")
+				local lines = Budget.Breakdown(life)
+				lines = lines.Lines or lines
+				ok((lines.Salary or 0) > 0, "and the job pays a salary")
+			end
+		end
+		ok(twisted > 40, ("rescue twists still happen for retired lives (%d)"):format(twisted))
+	end)
+
+	test("End-of-stage forecasts include the trend since the previous reveal", function()
+		-- Phase 11 bug: the reveal saved its own snapshot first, so the trend
+		-- was measured against a snapshot of the same age and was always 0.
+		local Futures = h.require("ReplicatedStorage.Shared.Util.Futures")
+		local life = DT.NewLife("Trend", 1)
+		life.Age, life.Stage = 19, 3
+		for stat in pairs(life.Stats) do
+			life.Stats[stat] = 50
+		end
+		local earlier = table.clone(life.Stats)
+		earlier.Intelligence, earlier.Career = 20, 20 -- both rose 30 points in six years
+		life.Reveals = { { Stage = 1, Age = 13, Stats = earlier, Money = 0, Time = 0 } }
+		local duringStage = Futures.Predict(life)
+		table.insert(life.Reveals, { Stage = 2, Age = 19, Stats = table.clone(life.Stats), Money = 0, Time = 0 })
+		local atReveal = Futures.Predict(life)
+		for id, pct in pairs(duringStage) do
+			eq(atReveal[id], pct, id .. ": the reveal shows the odds the player was just watching")
+		end
+		life.Reveals = {}
+		local noTrend = Futures.Predict(life)
+		local differs = false
+		for id, pct in pairs(duringStage) do
+			differs = differs or noTrend[id] ~= pct
+		end
+		ok(differs, "a rising trend changes the forecast")
+	end)
+
+	test("The decision that ends a stage brings an event from the next stage", function()
+		-- Phase 11 bug: it rolled the finished stage's events at the next
+		-- stage's age, e.g. the Space Agency calling at 41, when the astronaut
+		-- follow-up only exists in Adulthood, so that path was lost.
+		local hb = bootServer({ JobId = "boundary" })
+		local LS = hb.require("ServerScriptService.Server.Services.LifeService")
+		local DS = hb.require("ServerScriptService.Server.Services.DataService")
+		local NewLife = hb.require("ReplicatedStorage.Shared.Data.DataTemplate").NewLife
+		local Stages = hb.require("ReplicatedStorage.Shared.Data.LifeStages")
+		local Config = hb.require("ReplicatedStorage.Shared.Config")
+		local stagesOf = {}
+		for _, e in ipairs(hb.require("ServerScriptService.Server.Content.Scenarios").Events) do
+			stagesOf[e.Id] = e.Stages
+		end
+		local player = hb.addPlayer(903, "Boundary")
+		task.wait(0.05)
+		local chance = Config.EventChance
+		Config.EventChance = 1 -- an event after every decision
+		H.cleanup(function()
+			Config.EventChance = chance
+		end)
+		local atBoundary, midStage = 0, 0
+		for i = 1, 80 do
+			local last = i % 2 == 0
+			DS.Update(player, function(d)
+				local life = NewLife("B" .. i, 7000 + i)
+				life.Stage = 4
+				life.ScenarioIndex = if last then Stages.Get(4).ScenariosPerStage - 1 else 2
+				life.Age = Stages.AgeAfterScenario(4, life.ScenarioIndex)
+				life.Career = { Id = "Scientist", Level = 2, YearsInRole = 3 }
+				life.Stats.Intelligence = 85
+				d.Slots.Slot1 = life
+				d.ActiveSlot = "Slot1"
+			end)
+			local _, scenario = LS.GetScenario(player)
+			local pick
+			for _, c in ipairs(scenario.Choices) do
+				pick = pick or (not c.Locked and c)
+			end
+			local made, out = LS.MakeChoice(player, scenario.Id, pick.Id)
+			assert(made, "MakeChoice failed: " .. tostring(out))
+			if out.Event then
+				local stages = stagesOf[out.Event.Id]
+				if last then
+					atBoundary += 1
+					ok(table.find(stages, 5), out.Event.Id .. " at the end of Adulthood is a Middle Age event (age " .. out.Age .. ")")
+				else
+					midStage += 1
+					ok(table.find(stages, 4), out.Event.Id .. " mid-Adulthood is an Adulthood event")
+				end
+			end
+		end
+		ok(atBoundary >= 30 and midStage >= 30, ("events still happen at the boundary (%d) and mid-stage (%d)"):format(atBoundary, midStage))
+		hb.close()
 	end)
 
 	test("Conditions check careers, education, family and assets", function()

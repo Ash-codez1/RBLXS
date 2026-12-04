@@ -129,6 +129,12 @@ local function setCareer(life, careerId: string, summary)
 	if not Careers.Info[careerId] or life.Career.Id == careerId then
 		return
 	end
+	-- A new job ends retirement: retired lives draw a pension, not a salary,
+	-- so a job left alongside the Retired flag would never pay.
+	if life.Flags.Retired then
+		life.Flags.Retired = nil
+		table.insert(summary.LifeChanges, "💼 Came out of retirement")
+	end
 	life.Career = { Id = careerId, Level = 1, YearsInRole = 0 }
 	life.Flags["Was_" .. careerId] = true
 	life.PeakCareerLevel = math.max(life.PeakCareerLevel or 0, 1)

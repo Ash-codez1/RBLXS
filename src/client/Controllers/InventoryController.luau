@@ -72,7 +72,7 @@ local function render()
 	local name = if life then life.Name else (Players.LocalPlayer.DisplayName or "You")
 
 	-- Your look
-	local look = Components.Panel({ Name = "Look", Size = UDim2.fromOffset(width, 120), Padding = 14, LayoutOrder = 1, Parent = column })
+	local look = Components.Panel({ Name = "Look", Size = UDim2.fromOffset(width, 128), Padding = 14, LayoutOrder = 1, Parent = column })
 	Avatar.Badge({ Style = style, Size = 90, Parent = look })
 	Create.Label({ Name = "LookName", Text = Avatar.Line(name, style), RichText = true, FontFace = Theme.Font.Heavy, TextSize = Theme.TextSize.H3, Position = UDim2.fromOffset(106, 8), Size = UDim2.new(1, -110, 0, 30), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, Parent = look })
 	local owned = 0
@@ -80,7 +80,7 @@ local function render()
 		owned += 1
 	end
 	Create.Label({ Text = ("🪙 %s Coins · %d of %d items owned"):format(Format.Commas(data.Coins), owned, #Catalog.Items), TextColor3 = Theme.Color.TextDim, Position = UDim2.fromOffset(106, 44), Size = UDim2.new(1, -110, 0, 24), Parent = look })
-	Components.Button({ Name = "OpenShop", Text = "Shop", Icon = "🛍️", Style = "Accent", Size = UDim2.fromOffset(140, 40), Position = UDim2.fromOffset(106, 72), TextSize = 17, Parent = look, OnClick = function()
+	Components.Button({ Name = "OpenShop", Text = "Shop", Icon = "🛍️", Style = "Accent", Size = UDim2.fromOffset(140, Theme.TouchTarget), Position = UDim2.fromOffset(106, 70), TextSize = 17, Parent = look, OnClick = function()
 		ShopController.Open()
 	end })
 
@@ -89,16 +89,16 @@ local function render()
 	for i, slotId in ipairs(Catalog.SlotOrder) do
 		local slot = Catalog.Slots[slotId]
 		local item = Catalog.Get(data.Inventory.Equipped[slotId])
-		local row = Create("Frame", { Name = "Slot_" .. slotId, BackgroundColor3 = Theme.Color.SurfaceHigh, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(width, 52), LayoutOrder = 2 + i, Parent = column }, { Create.Corner(Theme.RadiusSmall), Create.Padding(4, 12) })
+		local row = Create("Frame", { Name = "Slot_" .. slotId, BackgroundColor3 = Theme.Color.SurfaceHigh, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(width, 60), LayoutOrder = 2 + i, Parent = column }, { Create.Corner(Theme.RadiusSmall), Create.Padding(6, 12) })
 		Create.Label({ Text = slot.Name, TextColor3 = Theme.Color.TextDim, TextSize = Theme.TextSize.Small, Size = UDim2.new(0.28, 0, 1, 0), TextWrapped = false, Parent = row })
 		Create.Label({ Name = "Equipped", Text = if item then item.Icon .. " " .. item.Name else "Default", FontFace = Theme.Font.Bold, Position = UDim2.fromScale(0.28, 0), Size = UDim2.new(0.4, 0, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
-		local buttons = Create("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(230, 40), Parent = row })
+		local buttons = Create("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(230, Theme.TouchTarget), Parent = row })
 		Create.List(Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center).Parent = buttons
-		Components.Button({ Name = "Change", Text = "Change", Style = "Secondary", Size = UDim2.fromOffset(110, 38), TextSize = 16, LayoutOrder = 1, Parent = buttons, OnClick = function()
+		Components.Button({ Name = "Change", Text = "Change", Style = "Secondary", Size = UDim2.fromOffset(110, Theme.TouchTarget), TextSize = 16, LayoutOrder = 1, Parent = buttons, OnClick = function()
 			ShopController.Open(slot.Category)
 		end })
 		if item then
-			Components.Button({ Name = "Remove", Text = "Remove", Style = "Ghost", Size = UDim2.fromOffset(110, 38), TextSize = 16, LayoutOrder = 2, Parent = buttons, OnClick = function()
+			Components.Button({ Name = "Remove", Text = "Remove", Style = "Ghost", Size = UDim2.fromOffset(110, Theme.TouchTarget), TextSize = 16, LayoutOrder = 2, Parent = buttons, OnClick = function()
 				act("ShopUnequip", slotId)
 			end })
 		end

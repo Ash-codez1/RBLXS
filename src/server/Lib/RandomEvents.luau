@@ -30,21 +30,24 @@ local function hadEvent(life, id: string): boolean
 	return table.find(life.Events, id) ~= nil
 end
 
-function RandomEvents.Eligible(life, pool)
+-- `stage` defaults to the life's stage (LifeService passes the next one
+-- when the decision that finished a stage has already moved the clock on).
+function RandomEvents.Eligible(life, pool, stage: number?)
 	local list = {}
+	local onStage = stage or life.Stage
 	for _, event in ipairs(pool) do
-		if table.find(event.Stages, life.Stage) and not (event.Once ~= false and hadEvent(life, event.Id)) and Conditions.Check(life, event.Requires) then
+		if table.find(event.Stages, onStage) and not (event.Once ~= false and hadEvent(life, event.Id)) and Conditions.Check(life, event.Requires) then
 			table.insert(list, event)
 		end
 	end
 	return list
 end
 
-function RandomEvents.Roll(life, pool, rng)
+function RandomEvents.Roll(life, pool, rng, stage: number?)
 	if rng:NextNumber() >= Config.EventChance then
 		return nil
 	end
-	local eligible = RandomEvents.Eligible(life, pool)
+	local eligible = RandomEvents.Eligible(life, pool, stage)
 	if #eligible == 0 then
 		return nil
 	end

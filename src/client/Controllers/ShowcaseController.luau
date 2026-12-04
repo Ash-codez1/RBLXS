@@ -26,6 +26,7 @@ ShowcaseController.Hours = { Lonely = 19.2, Difficult = 17.4, Fame = 20.5, Conte
 ShowcaseController.DefaultHour = 13.5
 
 local saved = nil
+local glide: Tween? = nil -- the camera move in progress
 local shot = nil
 
 local function vector(t): Vector3
@@ -65,10 +66,17 @@ function ShowcaseController.Glide(duration: number)
 	if not shot or not camera then
 		return
 	end
-	Anim.Tween(camera, { CFrame = CFrame.lookAt(vector(shot.To), vector(shot.Focus)) }, duration, Enum.EasingStyle.Sine)
+	if glide then
+		glide:Cancel()
+	end
+	glide = Anim.Tween(camera, { CFrame = CFrame.lookAt(vector(shot.To), vector(shot.Focus)) }, duration, Enum.EasingStyle.Sine)
 end
 
 function ShowcaseController.End()
+	if glide then
+		glide:Cancel() -- a skipped reveal mustn't keep moving the camera after it's handed back
+		glide = nil
+	end
 	if not saved then
 		return
 	end
