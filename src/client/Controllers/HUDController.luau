@@ -215,7 +215,12 @@ local function update(animate: boolean?)
 	else
 		refs.ProgressFill.Size = progress
 	end
-	refs.Money:FindFirstChild("Label").Text = "💰 " .. Format.Money(life.Money)
+	local function moneyText(n: number): string
+		return "💰 " .. Format.Money(n)
+	end
+	-- A change counts up (or down) to the new amount.
+	local counting = animate and lastLife and lastLife.Money ~= life.Money
+	Anim.Count(refs.Money:FindFirstChild("Label"), if counting then lastLife.Money else nil, life.Money, moneyText, 0.7)
 	if refs.Occupation then
 		refs.Occupation:FindFirstChild("Label").Text = "💼 " .. HUDController.Occupation(life)
 	end

@@ -173,6 +173,47 @@ function Anim.Shake(inst: GuiObject)
 end
 
 --[[
+	Counts a number shown in a label from `from` up (or down) to `to`, so a
+	change is seen happening: Anim.Count(label, 120, 450, Format.Money).
+	`format(n)` turns the number into the label's text (n is rounded). A new
+	count on the same label replaces the one running. With "Reduce
+	animations", with no previous number, or once the label is gone, the
+	final text is set at once.
+]]
+local counters = setmetatable({}, { __mode = "k" }) -- [label] = NumberValue being tweened
+
+function Anim.Count(label: TextLabel, from: number?, to: number, format: (number) -> string, time: number?)
+	local running = counters[label]
+	if running then
+		counters[label] = nil
+		running:Destroy()
+	end
+	if Anim.Reduced or from == nil or from == to or label.Parent == nil then
+		label.Text = format(to)
+		return nil
+	end
+	local value = Instance.new("NumberValue")
+	value.Value = from
+	counters[label] = value
+	value:GetPropertyChangedSignal("Value"):Connect(function()
+		if counters[label] == value then
+			label.Text = format(math.floor(value.Value + 0.5))
+		end
+	end)
+	local tween = TweenService:Create(value, TweenInfo.new(time or 0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Value = to })
+	tween.Completed:Connect(function()
+		if counters[label] == value then
+			counters[label] = nil
+			label.Text = format(to)
+			value:Destroy()
+		end
+	end)
+	label.Text = format(from)
+	tween:Play()
+	return tween
+end
+
+--[[
 	Repeating back-and-forth tween for ambient motion (skipped when reduced).
 	Returns a stop() function. Loops are remembered so that turning "Reduce
 	animations" on stops the ones already running (the menu backdrop starts

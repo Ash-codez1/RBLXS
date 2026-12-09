@@ -638,7 +638,7 @@ test("Falls back to MockDataStore when DataStores are unavailable (Studio)", fun
 	studio.close()
 end)
 
-for _, name in ipairs({ "life_spec", "multiplayer_spec", "shop_spec", "world_spec", "extras_spec", "save_spec", "security_spec", "client_spec", "mobile_spec", "fixes_spec", "audio_spec", "perf_spec", "graphics_spec", "leak_spec", "stress_spec", "monkey_spec", "session_spec" }) do
+for _, name in ipairs({ "life_spec", "multiplayer_spec", "shop_spec", "world_spec", "extras_spec", "save_spec", "security_spec", "client_spec", "mobile_spec", "fixes_spec", "audio_spec", "perf_spec", "graphics_spec", "leak_spec", "stress_spec", "monkey_spec", "session_spec", "anim_spec" }) do
 	H.runSpec(name, require("./" .. name))
 end
 

@@ -549,12 +549,13 @@ function Components.StatBar(p)
 	local current = nil
 	local function set(value: number, animate: boolean?)
 		value = math.clamp(value, 0, 100)
-		valueLabel.Text = tostring(math.floor(value + 0.5))
 		local size = UDim2.fromScale(value / 100, 1)
 		if animate and current ~= nil then
 			Anim.Tween(fill, { Size = size }, 0.6)
+			Anim.Count(valueLabel, math.floor(current + 0.5), math.floor(value + 0.5), tostring, 0.6)
 		else
 			fill.Size = size
+			Anim.Count(valueLabel, nil, math.floor(value + 0.5), tostring)
 		end
 		current = value
 	end
