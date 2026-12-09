@@ -20,7 +20,7 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 | 8 | **Lifeville, the 3D town**: 9 districts that open as you grow, 55 things to do, 34 townspeople, your own home, day & night, Life Reveal flyovers | ✅ Done |
 | 9 | **Extras**: 50 achievements (7 secret) + Roblox badges, daily rewards & streaks, daily/weekly challenges, Memory Stars, rebirth, leaderboards, profiles, safe trading, tutorial, help, notifications inbox | ✅ Done |
 | 10 | **Saving & security**: session-locked saves, safe loading and shutdown, all-or-nothing changes, crash-safe trades, safe purchases, anti-exploit checks, request limits, privacy, data deletion | ✅ Done |
-| 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time, measured performance work. Still to come: stress tests, animation polish | 🔧 In progress |
+| 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time, measured performance work, random-tap, stress, leak and full-session tests, animation polish | ✅ Done |
 
 **355 automated tests pass** (`lune run tests/run.luau`). They include:
 - a simulation of 400 random lives from age 5 to 85;
@@ -32,11 +32,11 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 - achievements, badges, daily streaks, challenges, Memory Stars, rebirth, leaderboards, profiles and a two-player trade through the real UI;
 - saving: a real playthrough saved and loaded again on another server, session locks between servers, crashed servers, failed and oversized saves, shutdowns, and saves from older and newer versions;
 - security: five players at once only ever changing their own data, garbage and other players' ids sent to every remote, request spam, privacy settings, Life Circle and city-event loopholes, trades interrupted at every step (including a server crash just before and just after the commit), and data deletion;
-- Phase 11: every fix found in testing; screen layouts on phones, tablets and PC (nothing overlapping or off screen); sound and music on every screen; friends' Life Reveals and what privacy settings hide from them; the criminal path (arrest rates, prison, ways out, endings); free time; and performance (what each change sends over the network, screens that skip needless rebuilds, Auto graphics, what Low graphics turns off, and which townspeople animate).
+- Phase 11: every fix found in testing; screen layouts on phones, tablets and PC (nothing overlapping or off screen); sound and music on every screen; friends' Life Reveals and what privacy settings hide from them; the criminal path (arrest rates, prison, ways out, endings); free time; performance (what each change sends over the network, screens that skip needless rebuilds, Auto graphics, what Low graphics turns off, and which townspeople animate); random taps on five device shapes; 8 players at once; leak checks; a full session with a rejoin on another server; and animations.
 
 Nothing has been play-tested inside Roblox Studio yet; see §4.
 
-### Testing, polish and new features (Phase 11, in progress)
+### Testing, polish and new features (Phase 11)
 
 New in Phase 11:
 - **🔊 Sound and music:** original sound effects, four music tracks, Lifeville ambience and a busker's song, all made by a script in this project (no samples). They need a one-time upload to Roblox; see §3, "Adding the sound".
@@ -113,14 +113,22 @@ Fixed and polished (each fix has a test that fails on the old behaviour):
   - The final Life Reveal shows how happy the life was.
   - Settings changed before the saved copy arrives are no longer reset.
   - The menu coin badge, the shop's Get Coins button, the reveal flyover and Life History replays are fixed.
+  - On a phone held sideways, the main menu's title and life card used to fill the screen, so Play and every other menu button started below it. Short screens now get a smaller title, with the life card below the buttons.
+  - A player who left during a Life Circle vote was kept in memory by the vote (and its timer) until the server closed. Leaving now removes them from the vote at once.
+
+**🎞️ Animation polish:**
+- Money in the HUD and stat values count up or down to their new value instead of jumping, and always end on the right number.
+- With **Settings → Reduce animations** on, nothing on screen is tweened at all: a test plays decisions, opens panels and changes screens and checks that no animation starts.
 
 New testing tools:
 - A GUI layout engine (`tests/gui_layout.luau`) checks that nothing overlaps or runs off the screen on phones, tablets and PC.
 - The tests can add network lag between client and server, and `Destroy` and `MoveTo` behave as they do in Roblox.
 - The new tests for friends' reveals, crime and free time were checked by breaking the code on purpose in 20 different ways (mutation testing). Each broken version made at least one test fail.
 - The performance tests were checked the same way, with 42 broken versions. 41 made a test fail. The last one turned out to behave exactly like the real code, so no test could tell them apart.
-
-Still to come in Phase 11: random-click tests through every screen, an 8-player stress test, leak checks, a full session through every system with a rejoin, and animation polish.
+- **Random taps** (`monkey_spec`): on an upright phone, a sideways phone, a tablet, a laptop and a console, the real client is tapped 120 times at random. Each tap lands on a button a player could really press at that moment (showing and on top), sometimes text is typed into a box, and the waits are random so taps land mid-animation. It checks that there are no errors, that exactly one screen shows at a time, and that there's always something to press. Afterwards the game's own buttons must lead back to the menu, and play must go on.
+- **8 players at once** (`stress_spec`): four tap through the UI and four call the server directly, all at once for 14 seconds, buying, equipping, trading, inviting and deciding. Afterwards no item has been duplicated or lost, equipped items are owned, stats are in range, every circle is consistent, each client's copy matches the server, and everyone's save is written and unlocked when they leave.
+- **Leak checks** (`leak_spec`): visiting every screen, panel and setting again and again, making decisions, and players joining and leaving, must not pile up event handlers, running threads or GUI objects. Players who have left must be forgotten. This found the Life Circle vote leak above.
+- **A full session, then a rejoin** (`session_spec`): one player goes through the tutorial, a life, the daily reward, the Shop, settings, the town, people, a leaderboard, a Life Circle and a trade, then leaves and joins a second server. Their data must be identical, the new client must show it (Play as…, coins, the traded item, settings, no tutorial again), and the life must carry on from the same decision.
 
 ### Saving and security (Phase 10)
 
@@ -689,6 +697,8 @@ The performance tests (`tests/perf_spec.luau` and `tests/graphics_spec.luau`) co
 - what Low turns off in town, and which townspeople animate.
 
 `lune run tests/tools/netsize.luau` prints how much the server sends for a long-time player's save.
+
+The end-of-phase tests share one driver (`tests/client_app.luau`) that boots a real client against a real server and plays it the way a player would. They are the random-tap tests (`monkey_spec`), 8 players at once (`stress_spec`), leak checks (`leak_spec`, which counts handlers, threads and GUI objects), a full session with a rejoin on a second server (`session_spec`) and animations (`anim_spec`). Phase 11 above describes what each one checks.
 
 The saving and security tests use a mock DataStore that behaves like Roblox's: the same limits on keys and sizes, slow calls, injected failures, and update functions that may run twice. They run several simulated servers over the same stores to act out crashes and handovers.
 

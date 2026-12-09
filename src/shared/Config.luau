@@ -7,7 +7,7 @@
 local Config = {}
 
 Config.GameName = "CHOOSE YOUR LIFE"
-Config.Version = "0.10.0"
+Config.Version = "0.11.0"
 -- Shown in Help → "Something not working?". Edit to point players to you.
 Config.Support = "Found a bug or need help? Message the game's creator on Roblox (their profile is on this game's page) and include the version number below. To report another player, open the Roblox menu (☰ or Esc) and choose Report."
 

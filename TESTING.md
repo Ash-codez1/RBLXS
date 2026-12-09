@@ -150,6 +150,9 @@ Output then shows how many entries were removed.
    - Choose **High** to bring it all back. Townspeople near you shift as they stand, some wave or point now and then, and the busker dances.
    - Auto also follows Roblox's own **Graphics Quality** (Esc → Settings) when it's set by hand: 1–3 bars means Low. Studio may treat that setting differently from the live game, so this is easiest to check in the published game.
    - On a device that runs Lifeville below 40 frames a second, Auto switches to Low by itself about 12 seconds after you enter, and a "Graphics set to Low" message says so. Studio's device emulator doesn't slow the game down, so you won't see this there.
+5. **A phone held sideways:** in Studio's **Test** tab, open the **Device** emulator, pick a phone such as iPhone 14 and turn it to landscape. On the main menu, **Play** and the first rows of buttons should show without scrolling; your current life's card is below the buttons.
+6. **Numbers that count:** make a decision that changes your money, or open **💰 Money** and invest. The money in the HUD counts to its new amount, and the Happiness and Health numbers count with their bars. Turn on **Settings → Reduce animations** and the numbers change at once, with no motion anywhere.
+7. **Leave and come back:** play a few decisions, buy something, change a setting, then press **Stop** and **Play** again (with saving on; see "Make progress save between tests"). The menu shows **Play as** your life's name, the tutorial doesn't come back, and **Play** continues from the same decision.
 
 ---
 

@@ -40,7 +40,7 @@
 local Config = {}
 
 Config.GameName = "CHOOSE YOUR LIFE"
-Config.Version = "0.10.0"
+Config.Version = "0.11.0"
 -- Shown in Help → "Something not working?". Edit to point players to you.
 Config.Support = "Found a bug or need help? Message the game's creator on Roblox (their profile is on this game's page) and include the version number below. To report another player, open the Roblox menu (☰ or Esc) and choose Report."
 
@@ -13369,6 +13369,17 @@ local function removeFromParty(player: Player, reason: string?)
 	if index then
 		table.remove(party.Members, index)
 	end
+	-- A vote in progress forgets them too. (Its timer keeps the vote for up
+	-- to VoteSeconds, and with it anyone listed, even after they've left.)
+	local pending = party.Event
+	if pending then
+		pending.Votes[player] = nil
+		pending.LifeOf[player] = nil
+		local voterIndex = table.find(pending.Voters, player)
+		if voterIndex then
+			table.remove(pending.Voters, voterIndex)
+		end
+	end
 	if player.Parent then
 		Net.Fire("PartyUpdate", player, false)
 	end
@@ -13380,6 +13391,11 @@ local function removeFromParty(player: Player, reason: string?)
 			notify(last, "Your Life Circle has ended.")
 		end
 		party.Members = {}
+		if party.Event then
+			table.clear(party.Event.Voters)
+			table.clear(party.Event.Votes)
+			table.clear(party.Event.LifeOf)
+		end
 		party.Event = nil
 		parties[party.Id] = nil
 		return
@@ -13668,9 +13684,13 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 		Net.Fire("GroupEvent", member, payload)
 	end
 	broadcast(party)
+	-- The timer looks the circle up by id rather than holding on to it, so a
+	-- circle that ends meanwhile (and its players) can be forgotten.
+	local partyId, eventId = party.Id, event.Id
 	task.delay(PartyService.VoteSeconds, function()
-		if party.Event == event then
-			resolveEvent(party)
+		local current = parties[partyId]
+		if current and current.Event and current.Event.Id == eventId then
+			resolveEvent(current)
 		end
 	end)
 	return true, { EventId = event.Id, ScenarioId = scenario.Id }
@@ -22781,7 +22801,12 @@ local function update(animate: boolean?)
 	else
 		refs.ProgressFill.Size = progress
 	end
-	refs.Money:FindFirstChild("Label").Text = "💰 " .. Format.Money(life.Money)
+	local function moneyText(n: number): string
+		return "💰 " .. Format.Money(n)
+	end
+	-- A change counts up (or down) to the new amount.
+	local counting = animate and lastLife and lastLife.Money ~= life.Money
+	Anim.Count(refs.Money:FindFirstChild("Label"), if counting then lastLife.Money else nil, life.Money, moneyText, 0.7)
 	if refs.Occupation then
 		refs.Occupation:FindFirstChild("Label").Text = "💼 " .. HUDController.Occupation(life)
 	end
@@ -24427,6 +24452,10 @@ local function renderMenu()
 	local life = DataController.GetActiveLife()
 	local size = UIController.GetVirtualSize()
 	local narrow = UIController.IsNarrow()
+	-- A phone held sideways is narrow but short: Play (and the other
+	-- buttons) must still show without scrolling, so the title shrinks and
+	-- the life card moves below the buttons.
+	local short = narrow and size.Y < 560
 
 	local scroll = Layout.Scroll(menuFrame, { Size = UDim2.fromScale(1, 1), Position = UDim2.new() })
 	local list = scroll:FindFirstChildOfClass("UIListLayout")
@@ -24452,7 +24481,7 @@ local function renderMenu()
 		Name = "Title",
 		Text = Config.GameName,
 		FontFace = Theme.Font.Heavy,
-		TextSize = if narrow then 48 else Theme.TextSize.Hero,
+		TextSize = if short then 34 elseif narrow then 48 else Theme.TextSize.Hero,
 		TextXAlignment = if narrow then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 1,
@@ -24468,7 +24497,7 @@ local function renderMenu()
 	})
 
 	if narrow then
-		buildLifeCard(left, columnWidth, life, 3)
+		buildLifeCard(left, columnWidth, life, if short then 7 else 3)
 	end
 
 	local playText = if life and not life.Completed then "Play as " .. life.Name else "Play"
@@ -30031,6 +30060,47 @@ function Anim.Shake(inst: GuiObject)
 end
 
 --[[
+	Counts a number shown in a label from `from` up (or down) to `to`, so a
+	change is seen happening: Anim.Count(label, 120, 450, Format.Money).
+	`format(n)` turns the number into the label's text (n is rounded). A new
+	count on the same label replaces the one running. With "Reduce
+	animations", with no previous number, or once the label is gone, the
+	final text is set at once.
+]]
+local counters = setmetatable({}, { __mode = "k" }) -- [label] = NumberValue being tweened
+
+function Anim.Count(label: TextLabel, from: number?, to: number, format: (number) -> string, time: number?)
+	local running = counters[label]
+	if running then
+		counters[label] = nil
+		running:Destroy()
+	end
+	if Anim.Reduced or from == nil or from == to or label.Parent == nil then
+		label.Text = format(to)
+		return nil
+	end
+	local value = Instance.new("NumberValue")
+	value.Value = from
+	counters[label] = value
+	value:GetPropertyChangedSignal("Value"):Connect(function()
+		if counters[label] == value then
+			label.Text = format(math.floor(value.Value + 0.5))
+		end
+	end)
+	local tween = TweenService:Create(value, TweenInfo.new(time or 0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Value = to })
+	tween.Completed:Connect(function()
+		if counters[label] == value then
+			counters[label] = nil
+			label.Text = format(to)
+			value:Destroy()
+		end
+	end)
+	label.Text = format(from)
+	tween:Play()
+	return tween
+end
+
+--[[
 	Repeating back-and-forth tween for ambient motion (skipped when reduced).
 	Returns a stop() function. Loops are remembered so that turning "Reduce
 	animations" on stops the ones already running (the menu backdrop starts
@@ -30725,12 +30795,13 @@ function Components.StatBar(p)
 	local current = nil
 	local function set(value: number, animate: boolean?)
 		value = math.clamp(value, 0, 100)
-		valueLabel.Text = tostring(math.floor(value + 0.5))
 		local size = UDim2.fromScale(value / 100, 1)
 		if animate and current ~= nil then
 			Anim.Tween(fill, { Size = size }, 0.6)
+			Anim.Count(valueLabel, math.floor(current + 0.5), math.floor(value + 0.5), tostring, 0.6)
 		else
 			fill.Size = size
+			Anim.Count(valueLabel, nil, math.floor(value + 0.5), tostring)
 		end
 		current = value
 	end
