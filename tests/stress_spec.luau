@@ -277,9 +277,11 @@ return function(H)
 					call("GetPartyState")
 				end
 			elseif roll <= 82 then
-				if Trade.SessionOf(p) and rng:NextNumber() < 0.15 then
-					call("TradeCancel", Trade.SessionOf(p).Id)
-				else
+				if Trade.SessionOf(p) then
+					if rng:NextNumber() < 0.1 then
+						call("TradeCancel", Trade.SessionOf(p).Id)
+					end
+				elseif rng:NextNumber() < 0.35 then
 					call("TradeRequestSend", anyOther().UserId)
 				end
 			elseif roll <= 86 then
@@ -351,7 +353,31 @@ return function(H)
 		for i, app in ipairs(apps) do
 			task.spawn(if i <= UI_PLAYERS then uiPlayer else remotePlayer, app)
 		end
-		-- Meanwhile, the remote players invite and trade with the others too.
+		-- Two trades are arranged in the middle of it all (the players
+		-- around them keep going, and may get in the way).
+		local function arrangedTrade(a, b)
+			task.wait(1.5)
+			for _ = 1, 3 do
+				local session = R.trade(a.player, b.player)
+				if session then
+					local mineA, mineB = ownedUnique(a.player), ownedUnique(b.player)
+					R.invoke(a.player, "TradeSetOffer", session, { mineA[1] })
+					R.invoke(b.player, "TradeSetOffer", session, { mineB[1] })
+					task.wait(0.3)
+					local version = (R.last(a.player, "TradeUpdate") or {}).Version
+					R.invoke(a.player, "TradeReady", session, version, true)
+					R.invoke(b.player, "TradeReady", session, version, true)
+					task.wait(Trade.CountdownSeconds + 1)
+					local result = R.last(a.player, "TradeUpdate")
+					if result and result.Completed then
+						return
+					end
+				end
+				task.wait(2)
+			end
+		end
+		task.spawn(arrangedTrade, apps[5], apps[6])
+		task.spawn(arrangedTrade, apps[7], apps[8])
 		task.wait(0.5)
 		local errors = {}
 		while running > 0 or os.clock() < stopAt do
@@ -367,6 +393,16 @@ return function(H)
 		end
 		ok(#errors == 0, table.concat(errors, "\n"))
 		print(("    (%d decisions by remote, %d tapped; %d circle joins, %d votes, %d purchases)"):format(stats.Decisions, stats.UiDecisions, stats.Circles, stats.Votes, stats.Purchases))
+		local reasons = {}
+		for reason, n in pairs(stats.Refused) do
+			table.insert(reasons, { reason, n })
+		end
+		table.sort(reasons, function(a, b)
+			return a[2] > b[2]
+		end)
+		for i = 1, math.min(12, #reasons) do
+			print(("      refused %4d × %s"):format(reasons[i][2], reasons[i][1]))
+		end
 		ok(stats.Decisions >= 20, "remote players made decisions: " .. stats.Decisions)
 		ok(stats.UiDecisions >= 8, "players tapping made decisions: " .. stats.UiDecisions)
 		ok(stats.Circles >= 1, "someone joined a Life Circle")
@@ -407,7 +443,15 @@ return function(H)
 				moved += 1
 			end
 		end
-		print(("    (%d of the unique items changed hands)"):format(moved))
+		local completed = 0
+		for _, fired in ipairs(server.remote("TradeUpdate").Fired) do
+			if fired.Args[1].Completed then
+				completed += 1
+			end
+		end
+		print(("    (%d trades completed; %d of the unique items changed hands)"):format(completed / 2, moved))
+		ok(completed >= 2, "at least one trade went through")
+		ok(moved >= 2, "items changed hands")
 	end)
 
 	test("Everyone's numbers stay in range and Life Circles agree", function()

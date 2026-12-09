@@ -219,6 +219,7 @@ local function removeFromParty(player: Player, reason: string?)
 	local pending = party.Event
 	if pending then
 		pending.Votes[player] = nil
+		pending.LifeOf[player] = nil
 		local voterIndex = table.find(pending.Voters, player)
 		if voterIndex then
 			table.remove(pending.Voters, voterIndex)
@@ -238,6 +239,7 @@ local function removeFromParty(player: Player, reason: string?)
 		if party.Event then
 			table.clear(party.Event.Voters)
 			table.clear(party.Event.Votes)
+			table.clear(party.Event.LifeOf)
 		end
 		party.Event = nil
 		parties[party.Id] = nil
@@ -527,9 +529,13 @@ function PartyService.StartEvent(player: Player, forcedScenarioId: string?)
 		Net.Fire("GroupEvent", member, payload)
 	end
 	broadcast(party)
+	-- The timer looks the circle up by id rather than holding on to it, so a
+	-- circle that ends meanwhile (and its players) can be forgotten.
+	local partyId, eventId = party.Id, event.Id
 	task.delay(PartyService.VoteSeconds, function()
-		if party.Event == event then
-			resolveEvent(party)
+		local current = parties[partyId]
+		if current and current.Event and current.Event.Id == eventId then
+			resolveEvent(current)
 		end
 	end)
 	return true, { EventId = event.Id, ScenarioId = scenario.Id }
