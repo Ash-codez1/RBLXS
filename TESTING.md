@@ -209,7 +209,7 @@ Then run the tests:
 lune run tests/run.luau
 ```
 
-The whole suite takes about 8 minutes and ends with a line like `355 passed, 0 failed`. Each failure is marked ✗ with the reason under it. To run only some parts, name their files in `tests/`:
+The whole suite takes about 15 minutes and ends with a line like `387 passed, 0 failed`. Each failure is marked ✗ with the reason under it. To run only some parts, name their files in `tests/`:
 
 ```bash
 lune run tests/only.luau save_spec security_spec

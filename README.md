@@ -22,7 +22,7 @@ Built in Luau as a [Rojo](https://rojo.space) project, so every script is a plai
 | 10 | **Saving & security**: session-locked saves, safe loading and shutdown, all-or-nothing changes, crash-safe trades, safe purchases, anti-exploit checks, request limits, privacy, data deletion | ✅ Done |
 | 11 | **Testing & polish**: bug fixes, gamepad & touch fixes, original sound and music, friends' Life Reveals, a criminal path, free time, measured performance work, random-tap, stress, leak and full-session tests, animation polish | ✅ Done |
 
-**355 automated tests pass** (`lune run tests/run.luau`). They include:
+**387 automated tests pass** (`lune run tests/run.luau`). They include:
 - a simulation of 400 random lives from age 5 to 85;
 - a full life played through the real UI;
 - UI click-throughs on desktop, phone portrait, phone landscape and gamepad;
