@@ -781,20 +781,60 @@ function Harness.new(options)
 			end
 		end
 	end
+	-- Threads the game started that haven't finished yet (for leak checks):
+	-- thread -> the function it runs.
+	local liveThreads = {}
+	local function tracked(fn)
+		if type(fn) ~= "function" then
+			return fn -- task.spawn(thread, ...) resumes a waiting thread
+		end
+		local guarded = guard(fn)
+		return function(...)
+			local thread = coroutine.running()
+			liveThreads[thread] = fn
+			guarded(...)
+			liveThreads[thread] = nil
+		end
+	end
 	local guardedTask = {
 		wait = task.wait,
-		cancel = task.cancel,
+		cancel = function(thread)
+			liveThreads[thread] = nil
+			return task.cancel(thread)
+		end,
 		spawn = function(fn, ...)
-			return task.spawn(guard(fn), ...)
+			return task.spawn(tracked(fn), ...)
 		end,
 		defer = function(fn, ...)
-			return task.defer(guard(fn), ...)
+			return task.defer(tracked(fn), ...)
 		end,
 		delay = function(t, fn, ...)
-			return task.delay(t, guard(fn), ...)
+			return task.delay(t, tracked(fn), ...)
 		end,
 	}
 	self.guard = guard
+
+	-- Where a function was written, e.g. "UIController.luau:120".
+	local function whereDefined(fn): string
+		local source, line = debug.info(fn, "sl")
+		local file = tostring(source):gsub('"%]$', ""):match("([^/\\]+)$") or "?"
+		return file .. ":" .. tostring(line)
+	end
+	-- The game's threads that are still running (a loop, or waiting on
+	-- something): { [where the function was written] = count }, total.
+	function self.threads()
+		local report, total = {}, 0
+		for thread, fn in pairs(liveThreads) do
+			if coroutine.status(thread) == "dead" then
+				liveThreads[thread] = nil
+			else
+				local label = whereDefined(fn)
+				report[label] = (report[label] or 0) + 1
+				total += 1
+			end
+		end
+		return report, total
+	end
 
 	PlayersService.PlayerAdded = fakeEvent()
 	PlayersService.PlayerRemoving = fakeEvent()
@@ -1272,9 +1312,76 @@ function Harness.new(options)
 		return rig
 	end
 
+	--[[
+		Every handler still connected to something that lives on, for leak
+		checks: events of instances still in the game (destroyed ones are
+		disconnected, as in Roblox), the services, CollectionService's tag
+		signals and the Signals that loaded modules expose (Module.Field).
+		Returns { [label] = count }, total.
+	]]
+	function self.connections()
+		local report, total = {}, 0
+		local function add(label: string, n: number)
+			if n > 0 then
+				report[label] = (report[label] or 0) + n
+				total += n
+			end
+		end
+		local function isEvent(value)
+			return type(value) == "table" and type(rawget(value, "_handlerCount")) == "function"
+		end
+		local function scanInstance(inst)
+			local name = if inst == DataModel then "game" else inst:GetFullName()
+			for key, event in pairs(rawget(inst, "_events")) do
+				add(name .. "." .. key, event:_handlerCount())
+			end
+			for key, event in pairs(rawget(inst, "_signals")) do
+				add(name .. ":Changed(" .. key .. ")", event:_handlerCount())
+			end
+			for key, value in pairs(rawget(inst, "_props")) do
+				if isEvent(value) then
+					add(name .. "." .. key, value:_handlerCount())
+				end
+			end
+		end
+		scanInstance(DataModel)
+		for _, inst in ipairs(DataModel:GetDescendants()) do
+			scanInstance(inst)
+		end
+		for serviceName, service in pairs(services) do
+			if type(service) == "table" and rawget(service, "_props") == nil then
+				for key, value in pairs(service) do
+					if isEvent(value) then
+						add(serviceName .. "." .. key, value:_handlerCount())
+					end
+				end
+			end
+		end
+		for tag, event in pairs(tagSignals) do
+			add("CollectionService:" .. tag, event:_handlerCount())
+		end
+		for node, cached in pairs(moduleCache) do
+			local value = cached.value
+			if type(value) == "table" then
+				for key, field in pairs(value) do
+					if type(field) == "table" and type(rawget(field, "_handlers")) == "table" then
+						add(node.Name .. "." .. tostring(key), #rawget(field, "_handlers"))
+					end
+				end
+			end
+		end
+		return report, total
+	end
+
+	-- Like Roblox: PlayerRemoving fires, the player leaves, and their
+	-- character is destroyed.
 	function self.removePlayer(player)
 		PlayersService.PlayerRemoving:Fire(player)
 		player.Parent = nil
+		local character = player.Character
+		if character then
+			character:Destroy()
+		end
 	end
 
 	function self.close()
@@ -1285,6 +1392,18 @@ function Harness.new(options)
 
 	function self.remote(name: string)
 		return ReplicatedStorage:WaitForChild("Remotes"):WaitForChild(name)
+	end
+
+	-- Clears every remote's log of what was sent (tests read them; the logs
+	-- also keep the players they were sent to alive, which a leak check must
+	-- not count).
+	function self.forgetRemoteLogs()
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		for _, remote in ipairs(if remotes then remotes:GetChildren() else {}) do
+			if type(remote.Fired) == "table" then
+				table.clear(remote.Fired)
+			end
+		end
 	end
 
 	self.game = game
@@ -1367,6 +1486,25 @@ end
 
 -- A menu screen by name (CYL_Main.Root.<name>), also while it fades: then
 -- it sits inside a CanvasGroup of the same name (UILib/Anim.FadeFrame).
+--[[
+	Luau has no collectgarbage("collect"), so this makes garbage until the
+	collector has run enough for `done()` to be true (e.g. a weak table has
+	emptied), or `seconds` pass. Returns whether done() became true.
+]]
+function Harness.collectGarbage(done: () -> boolean, seconds: number?): boolean
+	local deadline = os.clock() + (seconds or 20)
+	while os.clock() < deadline do
+		if done() then
+			return true
+		end
+		for _ = 1, 200000 do
+			local _ = { 1, 2, 3 }
+		end
+		task.wait()
+	end
+	return done()
+end
+
 function Harness.screen(gui, name: string)
 	local found = gui.CYL_Main.Root:FindFirstChild(name)
 	if found and found:GetAttribute("CYL_Fade") then

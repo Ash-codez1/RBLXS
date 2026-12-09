@@ -214,6 +214,16 @@ local function removeFromParty(player: Player, reason: string?)
 	if index then
 		table.remove(party.Members, index)
 	end
+	-- A vote in progress forgets them too. (Its timer keeps the vote for up
+	-- to VoteSeconds, and with it anyone listed, even after they've left.)
+	local pending = party.Event
+	if pending then
+		pending.Votes[player] = nil
+		local voterIndex = table.find(pending.Voters, player)
+		if voterIndex then
+			table.remove(pending.Voters, voterIndex)
+		end
+	end
 	if player.Parent then
 		Net.Fire("PartyUpdate", player, false)
 	end
@@ -225,6 +235,10 @@ local function removeFromParty(player: Player, reason: string?)
 			notify(last, "Your Life Circle has ended.")
 		end
 		party.Members = {}
+		if party.Event then
+			table.clear(party.Event.Voters)
+			table.clear(party.Event.Votes)
+		end
 		party.Event = nil
 		parties[party.Id] = nil
 		return
