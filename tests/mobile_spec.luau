@@ -380,6 +380,19 @@ return function(H)
 			click(skip)
 		end
 		audit(app, "menu")
+		-- Play shows in full the moment the menu opens: no scrolling to find it.
+		local function playShows(when)
+			local profile = app.profile
+			local L = GL.compute(app.gui, { X = 0, Y = 0, W = profile.Viewport.X, H = profile.Viewport.Y })
+			local play = buttonNamed(menu, "Play")
+			local r = play and L.rects[play]
+			if not r then
+				table.insert(app.problems, ("[%s] menu %s: the Play button isn't showing (on %s)"):format(profile.Name, when, tostring(app.UI.Current())))
+			elseif r.VY2 - r.VY1 < (r.SY2 - r.SY1) - 1 or r.VX2 - r.VX1 < (r.SX2 - r.SX1) - 1 then
+				table.insert(app.problems, ("[%s] menu %s: Play is cut off or below the screen until you scroll"):format(profile.Name, when))
+			end
+		end
+		playShows("with no life yet")
 
 		-- Every screen and panel the menu opens.
 		for _, name in ipairs({ "Menu_Settings", "Menu_Help", "Menu_Credits", "Menu_Shop", "Menu_Inventory", "Menu_Achievements", "Menu_Leaderboards", "Menu_LifeHistory", "Menu_Profile", "Menu_Notifications", "Menu_Daily", "Menu_Friends", "Menu_NewLife" }) do
@@ -460,6 +473,14 @@ return function(H)
 			end
 		end
 		home(app)
+		if app.UI.Current() == "Game" then
+			-- Back doesn't leave a life; the HUD's Menu button does.
+			local menuButton = hud and hud:FindFirstChild("Menu", true)
+			if menuButton and menuButton:IsA("GuiButton") then
+				click(menuButton, 0.6)
+			end
+		end
+		playShows("with a life in progress")
 
 		-- A confirmation dialog (deleting a life from the slot screen).
 		local slots = buttonNamed(menu, "Menu_NewLife") or buttonNamed(menu, "Menu_ContinueLife")

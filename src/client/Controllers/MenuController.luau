@@ -247,6 +247,10 @@ local function renderMenu()
 	local life = DataController.GetActiveLife()
 	local size = UIController.GetVirtualSize()
 	local narrow = UIController.IsNarrow()
+	-- A phone held sideways is narrow but short: Play (and the other
+	-- buttons) must still show without scrolling, so the title shrinks and
+	-- the life card moves below the buttons.
+	local short = narrow and size.Y < 560
 
 	local scroll = Layout.Scroll(menuFrame, { Size = UDim2.fromScale(1, 1), Position = UDim2.new() })
 	local list = scroll:FindFirstChildOfClass("UIListLayout")
@@ -272,7 +276,7 @@ local function renderMenu()
 		Name = "Title",
 		Text = Config.GameName,
 		FontFace = Theme.Font.Heavy,
-		TextSize = if narrow then 48 else Theme.TextSize.Hero,
+		TextSize = if short then 34 elseif narrow then 48 else Theme.TextSize.Hero,
 		TextXAlignment = if narrow then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		LayoutOrder = 1,
@@ -288,7 +292,7 @@ local function renderMenu()
 	})
 
 	if narrow then
-		buildLifeCard(left, columnWidth, life, 3)
+		buildLifeCard(left, columnWidth, life, if short then 7 else 3)
 	end
 
 	local playText = if life and not life.Completed then "Play as " .. life.Name else "Play"
